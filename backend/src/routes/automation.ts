@@ -1,0 +1,450 @@
+/**
+ * Ansible automation routes -- triggers read-only playbooks
+ * and tracks job status in-memory.
+ */
+import { Router, Request, Response } from 'express';
+import { netboxService } from '../services/netbox.service';
+import { ansibleService } from '../services/ansible.service';
+
+const router = Router();
+
+// In-memory job store
+interface Job {
+  id: string;
+  deviceId: string;
+  deviceIp: string;
+  deviceName: string;
+  playbook: string;
+  status: 'pending' | 'running' | 'success' | 'failed';
+  output?: string;
+  error?: string;
+  triggeredBy: string;
+  startedAt: Date;
+  completedAt?: Date;
+}
+
+const jobStore = new Map<string, Job>();
+
+// Helper to generate job ID
+function generateJobId(): string {
+  return `job-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+}
+
+// Helper to add a job
+function addJob(job: Job): void {
+  jobStore.set(job.id, job);
+  // Clean up old jobs (keep last 100)
+  if (jobStore.size > 100) {
+    const oldestKey = jobStore.keys().next().value;
+    if (oldestKey) jobStore.delete(oldestKey);
+  }
+}
+
+// Helper to get a job
+function getJob(id: string): Job | undefined {
+  return jobStore.get(id);
+}
+
+// Helper to get all jobs with optional filters
+function getJobs(filters?: { deviceId?: string; status?: string }): Job[] {
+  let jobs = Array.from(jobStore.values());
+  if (filters?.deviceId) {
+    jobs = jobs.filter(j => j.deviceId === filters.deviceId);
+  }
+  if (filters?.status) {
+    jobs = jobs.filter(j => j.status === filters.status);
+  }
+  return jobs.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
+}
+
+// Available read-only playbooks for PoC
+const ALLOWED_PLAYBOOKS = [
+  'show_running',
+  'show_version',
+  'show_interfaces',
+  'show_vlan',
+  'show_power_inline',
+  'backup_config',
+];
+
+/**
+ * POST /api/automation/run
+ * Trigger an Ansible playbook
+ */
+router.post('/run', async (req: Request, res: Response) => {
+  try {
+    const { deviceId, playbook, extraVars } = req.body;
+
+    // Validate required fields
+    if (!deviceId || !playbook) {
+      res.status(400).json({
+        success: false,
+        error: 'deviceId and playbook are required',
+      });
+      return;
+    }
+
+    // Validate playbook is allowed (PoC safety)
+    if (!ALLOWED_PLAYBOOKS.includes(playbook)) {
+      res.status(400).json({
+        success: false,
+        error: `Playbook '${playbook}' not allowed. Allowed playbooks: ${ALLOWED_PLAYBOOKS.join(', ')}`,
+      });
+      return;
+    }
+
+    // Get device from NetBox
+    const device = await netboxService.getDeviceById(parseInt(deviceId, 10));
+    if (!device) {
+      res.status(404).json({
+        success: false,
+        error: `Device with ID ${deviceId} not found`,
+      });
+      return;
+    }
+
+    // Get device IP
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] ||
+      device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) {
+      res.status(400).json({
+        success: false,
+        error: `Device ${device.name} has no IP address configured`,
+      });
+      return;
+    }
+
+    // Create job record
+    const jobId = generateJobId();
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const job: Job = {
+      id: jobId,
+      deviceId: String(deviceId),
+      deviceIp,
+      deviceName: device.name || 'Unknown',
+      playbook,
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    console.log(`[Automation] Starting job ${jobId}: playbook=${playbook}, device=${device.name} (${deviceIp}), user=${triggeredBy}`);
+
+    // Execute the Ansible playbook via Ansible
+    const result = await ansibleService.runAnsiblePlaybook(playbook, deviceIp, extraVars);
+
+    // Update job with results
+    if (result.success) {
+      job.status = 'success';
+      job.output = result.stdout;
+      job.completedAt = new Date();
+      console.log(`[Automation] Job ${jobId} completed successfully`);
+    } else {
+      job.status = 'failed';
+      job.output = result.stdout;
+      job.error = result.stderr || 'Ansible playbook execution failed';
+      job.completedAt = new Date();
+      console.error(`[Automation] Job ${jobId} failed: ${job.error}`);
+    }
+
+    res.json({
+      success: result.success,
+      data: {
+        id: job.id,
+        deviceId: job.deviceId,
+        deviceIp: job.deviceIp,
+        deviceName: job.deviceName,
+        playbook: job.playbook,
+        status: job.status,
+        output: job.output,
+        error: job.error,
+        triggeredBy: job.triggeredBy,
+        startedAt: job.startedAt,
+        completedAt: job.completedAt,
+      },
+      message: result.success
+        ? `Executed ${playbook} on ${device.name} (${deviceIp})`
+        : `Failed to execute ${playbook} on ${device.name}`,
+    });
+  } catch (error) {
+    console.error('Failed to trigger automation:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to trigger automation workflow',
+    });
+  }
+});
+
+/**
+ * POST /api/automation/backup/:deviceId
+ * Trigger config backup to Gitea via direct SSH
+ */
+router.post('/backup/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const { deviceId } = req.params;
+
+    // Get device from NetBox
+    const device = await netboxService.getDeviceById(parseInt(deviceId, 10));
+    if (!device) {
+      res.status(404).json({
+        success: false,
+        error: `Device with ID ${deviceId} not found`,
+      });
+      return;
+    }
+
+    // Get device IP
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] ||
+      device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) {
+      res.status(400).json({
+        success: false,
+        error: `Device ${device.name} has no IP address configured`,
+      });
+      return;
+    }
+
+    // Create job record
+    const jobId = generateJobId();
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const job: Job = {
+      id: jobId,
+      deviceId: String(deviceId),
+      deviceIp,
+      deviceName: device.name || 'Unknown',
+      playbook: 'backup_config',
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    console.log(`[Automation] Starting backup job ${jobId}: device=${device.name} (${deviceIp}), user=${triggeredBy}`);
+
+    // Execute the backup playbook via Ansible
+    const extraVars = {
+      device_name: device.name,
+      facility_id: device.site?.facility || device.site?.slug || 'unknown',
+    };
+    const result = await ansibleService.runAnsiblePlaybook('backup_config', deviceIp, extraVars);
+
+    // Update job with results
+    if (result.success) {
+      job.status = 'success';
+      job.output = result.stdout;
+      job.completedAt = new Date();
+      console.log(`[Automation] Backup job ${jobId} completed successfully`);
+    } else {
+      job.status = 'failed';
+      job.output = result.stdout;
+      job.error = result.stderr || 'Config backup failed';
+      job.completedAt = new Date();
+      console.error(`[Automation] Backup job ${jobId} failed: ${job.error}`);
+    }
+
+    res.json({
+      success: result.success,
+      data: {
+        id: job.id,
+        deviceId: job.deviceId,
+        deviceIp: job.deviceIp,
+        deviceName: job.deviceName,
+        playbook: job.playbook,
+        status: job.status,
+        output: job.output,
+        error: job.error,
+        triggeredBy: job.triggeredBy,
+        startedAt: job.startedAt,
+        completedAt: job.completedAt,
+      },
+      message: result.success
+        ? `Config backup completed for ${device.name}`
+        : `Config backup failed for ${device.name}`,
+    });
+  } catch (error) {
+    console.error('Failed to trigger backup:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to trigger config backup',
+    });
+  }
+});
+
+/**
+ * GET /api/automation/jobs/:id
+ * Get job status
+ */
+router.get('/jobs/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const job = getJob(id);
+
+    if (!job) {
+      res.status(404).json({
+        success: false,
+        error: `Job ${id} not found`,
+      });
+      return;
+    }
+
+    res.json({ success: true, data: job });
+  } catch (error) {
+    console.error('Failed to get job:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to get job status',
+    });
+  }
+});
+
+/**
+ * GET /api/automation/jobs
+ * Get all jobs (optionally filtered)
+ */
+router.get('/jobs', async (req: Request, res: Response) => {
+  try {
+    const { deviceId, status } = req.query;
+    const jobs = getJobs({
+      deviceId: deviceId as string | undefined,
+      status: status as string | undefined,
+    });
+
+    res.json({ success: true, data: jobs });
+  } catch (error) {
+    console.error('Failed to get jobs:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to get jobs',
+    });
+  }
+});
+
+/**
+ * POST /api/automation/execute
+ * Execute an Ansible playbook via Ansible
+ */
+router.post('/execute', async (req: Request, res: Response) => {
+  try {
+    const { deviceIp, playbook, jobId, deviceName, facilityId, extraVars } = req.body;
+
+    // Validate required fields
+    if (!deviceIp || !playbook) {
+      res.status(400).json({
+        success: false,
+        error: 'deviceIp and playbook are required',
+      });
+      return;
+    }
+
+    // Validate playbook is allowed
+    if (!ALLOWED_PLAYBOOKS.includes(playbook)) {
+      res.status(400).json({
+        success: false,
+        error: `Playbook '${playbook}' not allowed`,
+      });
+      return;
+    }
+
+    const currentJobId = jobId || `job-${Date.now()}`;
+    console.log(`[Automation] Execute request: playbook=${playbook}, device=${deviceIp}, job=${currentJobId}`);
+
+    // Execute the Ansible playbook via Ansible
+    const result = await ansibleService.runAnsiblePlaybook(playbook, deviceIp, extraVars);
+
+    if (result.success) {
+      console.log(`[Automation] Job ${currentJobId} completed successfully`);
+      res.json({
+        success: true,
+        data: {
+          jobId: currentJobId,
+          status: 'completed',
+          deviceIp,
+          playbook,
+          deviceName,
+          facilityId,
+          exitCode: result.exitCode,
+          output: result.stdout,
+          stderr: result.stderr,
+        },
+      });
+    } else {
+      console.error(`[Automation] Job ${currentJobId} failed: ${result.stderr}`);
+      res.json({
+        success: false,
+        error: result.stderr || 'Ansible playbook execution failed',
+        data: {
+          jobId: currentJobId,
+          status: 'failed',
+          deviceIp,
+          playbook,
+          deviceName,
+          facilityId,
+          exitCode: result.exitCode,
+          output: result.stdout,
+          stderr: result.stderr,
+        },
+      });
+    }
+  } catch (error) {
+    console.error('Failed to execute automation:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to execute automation',
+    });
+  }
+});
+
+/**
+ * GET /api/automation/ansible/test
+ * Test Ansible availability
+ */
+router.get('/ansible/test', async (_req: Request, res: Response) => {
+  try {
+    const connected = await ansibleService.testConnection();
+    const ansible = await ansibleService.checkAnsible();
+
+    res.json({
+      success: connected,
+      data: {
+        ansibleConnected: connected,
+        ansibleAvailable: ansible.available,
+        ansibleVersion: ansible.version,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: 'Failed to test Ansible connection',
+    });
+  }
+});
+
+/**
+ * GET /api/automation/playbooks
+ * Get list of available playbooks
+ */
+router.get('/playbooks', async (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    data: ALLOWED_PLAYBOOKS.map(name => ({
+      name,
+      description: getPlaybookDescription(name),
+      readOnly: !name.includes('backup'), // backup writes to Gitea, not device
+    })),
+  });
+});
+
+function getPlaybookDescription(name: string): string {
+  const descriptions: Record<string, string> = {
+    show_running: 'Get device running configuration',
+    show_version: 'Get device version and hardware info',
+    show_interfaces: 'Get interface status and statistics',
+    show_vlan: 'Get VLAN configuration',
+    show_power_inline: 'Get PoE power inline status',
+    backup_config: 'Backup configuration to Gitea',
+  };
+  return descriptions[name] || name;
+}
+
+export default router;

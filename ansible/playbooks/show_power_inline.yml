@@ -1,0 +1,28 @@
+---
+# show_power_inline.yml - Get PoE power inline status
+# READ-ONLY: This playbook only executes show commands
+
+- name: Get PoE Power Inline Status
+  hosts: "{{ target_host | default('all') }}"
+  gather_facts: no
+
+  tasks:
+    - name: Run show power inline
+      cisco.ios.ios_command:
+        commands:
+          - show power inline
+      register: power_output
+
+    - name: Display power inline output
+      debug:
+        var: power_output.stdout_lines[0]
+
+    - name: Run show environment power
+      cisco.ios.ios_command:
+        commands:
+          - show environment power
+      register: environment_output
+
+    - name: Display environment power
+      debug:
+        var: environment_output.stdout_lines[0]

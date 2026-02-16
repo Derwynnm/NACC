@@ -1,0 +1,24 @@
+---
+# show_running.yml - Get running configuration
+# READ-ONLY: This playbook only executes show commands
+
+- name: Get Running Configuration
+  hosts: "{{ target_host | default('all') }}"
+  gather_facts: no
+
+  tasks:
+    - name: Run show running-config
+      cisco.ios.ios_command:
+        commands:
+          - show running-config
+      register: config_output
+
+    - name: Display configuration
+      debug:
+        var: config_output.stdout[0]
+
+    - name: Show configuration summary
+      debug:
+        msg: |
+          Device: {{ inventory_hostname }}
+          Configuration lines: {{ config_output.stdout[0].split('\n') | length }}

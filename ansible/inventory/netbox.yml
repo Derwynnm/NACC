@@ -1,0 +1,22 @@
+# NetBox Dynamic Inventory
+# This is a placeholder - in production, use netbox.netbox.nb_inventory plugin
+# For now, define hosts manually for PoC testing
+
+all:
+  children:
+    cisco_switches:
+      hosts:
+        # Add your test/sandbox switches here
+        # Example:
+        # PDC-9300-CORE:
+        #   ansible_host: 10.1.1.1
+        # PDC-9200-SW1:
+        #   ansible_host: 10.1.1.2
+      vars:
+        ansible_network_os: cisco.ios.ios
+        ansible_connection: ansible.netcommon.network_cli
+        ansible_become: yes
+        ansible_become_method: enable
+        # Credentials - use vault or environment variables in production
+        # ansible_user: "{{ lookup('env', 'ANSIBLE_NET_USERNAME') }}"
+        # ansible_password: "{{ lookup('env', 'ANSIBLE_NET_PASSWORD') }}"

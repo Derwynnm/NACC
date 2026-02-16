@@ -1,0 +1,95 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+  color: #213547;
+  background-color: #f8fafc;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Tree view styles */
+.tree-node {
+  @apply cursor-pointer select-none;
+}
+
+.tree-node:hover {
+  @apply bg-slate-100;
+}
+
+.tree-node.selected {
+  @apply bg-blue-50 border-l-2 border-blue-500;
+}
+
+/* Status indicators */
+.status-dot {
+  @apply inline-block w-2.5 h-2.5 rounded-full;
+}
+
+.status-dot.healthy {
+  @apply bg-green-500;
+}
+
+.status-dot.warning {
+  @apply bg-yellow-500;
+}
+
+.status-dot.critical {
+  @apply bg-red-500;
+}
+
+.status-dot.unknown {
+  @apply bg-gray-400;
+}
+
+.status-dot.offline {
+  @apply bg-gray-300;
+}
+
+/* Priority badges */
+.priority-badge {
+  @apply px-2 py-0.5 text-xs font-semibold rounded;
+}
+
+.priority-badge.P1 {
+  @apply bg-red-100 text-red-800;
+}
+
+.priority-badge.P2 {
+  @apply bg-orange-100 text-orange-800;
+}
+
+.priority-badge.P3 {
+  @apply bg-yellow-100 text-yellow-800;
+}
+
+.priority-badge.P4 {
+  @apply bg-blue-100 text-blue-800;
+}

@@ -1,0 +1,30 @@
+---
+# show_vlan.yml - Get VLAN configuration
+# READ-ONLY: This playbook only executes show commands
+
+- name: Get VLAN Configuration
+  hosts: "{{ target_host | default('all') }}"
+  gather_facts: no
+
+  tasks:
+    - name: Run show vlan brief
+      cisco.ios.ios_command:
+        commands:
+          - show vlan brief
+      register: vlan_output
+
+    - name: Display VLAN information
+      debug:
+        var: vlan_output.stdout_lines[0]
+
+    - name: Run show vlan summary
+      cisco.ios.ios_command:
+        commands:
+          - show vlan summary
+      register: vlan_summary
+      ignore_errors: yes
+
+    - name: Display VLAN summary
+      debug:
+        var: vlan_summary.stdout_lines[0]
+      when: vlan_summary is succeeded

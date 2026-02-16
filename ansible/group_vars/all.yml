@@ -1,0 +1,16 @@
+# Global variables for all hosts
+
+# Network connection settings
+ansible_network_os: cisco.ios.ios
+ansible_connection: ansible.netcommon.network_cli
+ansible_become: yes
+ansible_become_method: enable
+
+# Timeouts
+ansible_command_timeout: 60
+
+# Config backup directory
+config_backup_dir: /tmp/configs
+
+# Read-only mode flag - IMPORTANT for PoC safety
+read_only_mode: true

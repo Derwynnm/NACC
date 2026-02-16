@@ -1,0 +1,32 @@
+---
+# show_version.yml - Get device version and hardware information
+# READ-ONLY: This playbook only executes show commands
+
+- name: Get Device Version Information
+  hosts: "{{ target_host | default('all') }}"
+  gather_facts: no
+
+  tasks:
+    - name: Run show version
+      cisco.ios.ios_command:
+        commands:
+          - show version
+      register: version_output
+
+    - name: Display version output
+      debug:
+        var: version_output.stdout_lines[0]
+
+    - name: Parse version information
+      set_fact:
+        device_version: "{{ version_output.stdout[0] | regex_search('Version ([0-9A-Za-z.()]+)', '\\1') | first | default('Unknown') }}"
+        device_uptime: "{{ version_output.stdout[0] | regex_search('uptime is (.+)', '\\1') | first | default('Unknown') }}"
+        device_model: "{{ version_output.stdout[0] | regex_search('(C9300|C9200|WS-C[0-9]+)', '\\1') | first | default('Unknown') }}"
+
+    - name: Show parsed information
+      debug:
+        msg: |
+          Device: {{ inventory_hostname }}
+          Model: {{ device_model }}
+          Version: {{ device_version }}
+          Uptime: {{ device_uptime }}

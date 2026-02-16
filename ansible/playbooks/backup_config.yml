@@ -1,0 +1,41 @@
+---
+# backup_config.yml - Backup running configuration to file
+# This playbook READS config from device and WRITES to local file
+# Safe for PoC - no changes are made to network devices
+
+- name: Backup Device Configuration
+  hosts: "{{ target_host | default('all') }}"
+  gather_facts: no
+
+  vars:
+    config_dir: "{{ config_backup_dir | default('/tmp/configs') }}"
+
+  tasks:
+    - name: Ensure backup directory exists
+      delegate_to: localhost
+      file:
+        path: "{{ config_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Get running configuration
+      cisco.ios.ios_command:
+        commands:
+          - show running-config
+      register: config_output
+
+    - name: Save configuration to file
+      delegate_to: localhost
+      copy:
+        content: "{{ config_output.stdout[0] }}"
+        dest: "{{ config_dir }}/{{ inventory_hostname }}.cfg"
+        mode: '0644'
+      register: backup_result
+
+    - name: Display backup result
+      debug:
+        msg: |
+          Device: {{ inventory_hostname }}
+          Backup saved to: {{ config_dir }}/{{ inventory_hostname }}.cfg
+          Configuration lines: {{ config_output.stdout[0].split('\n') | length }}
+          Backup successful: {{ backup_result.changed }}

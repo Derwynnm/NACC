@@ -1,0 +1,10 @@
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: nacc-frontend
+    network_mode: host
+    environment:
+      - VITE_API_URL=http://localhost:3001
+    restart: unless-stopped
