@@ -23,7 +23,7 @@ with ConnectHandler(**device) as conn:
     conn.enable()
     commands = [
         'show power inline',
-        'show environment power'
+        'show environment power all'
     ]
     for cmd in commands:
         output = conn.send_command(cmd)
