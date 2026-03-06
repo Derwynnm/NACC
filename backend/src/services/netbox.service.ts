@@ -203,6 +203,7 @@ class NetBoxService {
         return {
           facilityId,
           name: site.name,
+          tenant: site.tenant?.name ?? undefined,
           deviceCount: deviceCounts[facilityId] || 0,
           status: 'unknown' as const, // Will be enriched with SolarWinds data
         };

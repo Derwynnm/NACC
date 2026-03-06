@@ -2,6 +2,7 @@
 export interface SiteNode {
   facilityId: string;
   name: string;
+  tenant?: string;       // NetBox tenant — used for school category (e.g. "Elementary", "High School")
   deviceCount: number;
   healthScore?: number;
   status: 'healthy' | 'warning' | 'critical' | 'unknown';

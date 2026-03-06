@@ -13,6 +13,11 @@ export interface NetBoxSite {
     name: string;
     slug: string;
   };
+  tenant?: {
+    id: number;
+    name: string;
+    slug: string;
+  } | null;
   description: string;
   custom_fields?: Record<string, unknown>;
 }
@@ -162,6 +167,7 @@ export interface SWLogEntry {
 export interface SiteNode {
   facilityId: string;
   name: string;
+  tenant?: string;       // NetBox tenant name — used for school category (e.g. "Elementary", "High School")
   deviceCount: number;
   healthScore?: number;
   status: 'healthy' | 'warning' | 'critical' | 'unknown';

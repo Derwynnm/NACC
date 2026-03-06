@@ -30,9 +30,22 @@ function swStatusToDeviceStatus(swStatus: string): DeviceNode['status'] {
   }
 }
 
-function categorizeSite(name: string): string {
+/**
+ * Map a site to a UI category using the NetBox tenant name (authoritative source).
+ * Falls back to name-based keyword matching for sites with no tenant assigned.
+ */
+function categorizeSite(name: string, tenant?: string): string {
+  if (tenant) {
+    const t = tenant.toLowerCase();
+    if (t === 'elementary')    return 'Elementary Schools';
+    if (t === 'middle school') return 'Middle Schools';
+    if (t === 'junior high')   return 'Middle Schools';
+    if (t === 'high school')   return 'High Schools';
+    if (t === 'administration') return 'Administration';
+  }
+  // Fallback: keyword match on name for sites without a tenant
   const n = name.toLowerCase();
-  if (n.includes('junior high'))                                        return 'Middle Schools'; // must come before 'high school' check
+  if (n.includes('junior high'))                                        return 'Middle Schools';
   if (n.includes('high school') || / hs$/.test(n) || / hs /.test(n))  return 'High Schools';
   if (n.includes('middle'))                                             return 'Middle Schools';
   if (
@@ -120,7 +133,7 @@ export default function SiteTree() {
 
   // Bucket sites into categories
   const grouped = CATEGORIES.reduce<Record<string, typeof filteredSites>>((acc, cat) => {
-    acc[cat] = filteredSites.filter((s) => categorizeSite(s.name) === cat);
+    acc[cat] = filteredSites.filter((s) => categorizeSite(s.name, s.tenant) === cat);
     return acc;
   }, {});
 
