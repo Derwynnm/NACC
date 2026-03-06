@@ -99,9 +99,12 @@ payload = {
 if sha:
     payload['sha'] = sha
 
-put_resp = requests.put(api_url, headers=headers, json=payload)
-if not put_resp.ok:
-    print(f"[backup] Gitea PUT failed {put_resp.status_code}: {put_resp.text}", file=sys.stderr)
+if sha:
+    resp = requests.put(api_url, headers=headers, json=payload)
+else:
+    resp = requests.post(api_url, headers=headers, json=payload)
+if not resp.ok:
+    print(f"[backup] Gitea {'PUT' if sha else 'POST'} failed {resp.status_code}: {resp.text}", file=sys.stderr)
     sys.exit(1)
 
 action = 'Updated' if sha else 'Created'
