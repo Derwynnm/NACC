@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
-import { Activity, Server, Building2, Wifi, Clock, RefreshCw, FileText } from 'lucide-react';
+import { Activity, Server, Building2, Wifi, Clock, RefreshCw, FileText, HardDrive, Loader2, CheckCircle, XCircle } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useDashboard, useSites, useSWRecentEvents, useSWSiteEvents, useSWRecentSyslogs } from '../../api/client';
+import { useDashboard, useSites, useSWRecentEvents, useSWSiteEvents, useSWRecentSyslogs, useBackupAll, useJob } from '../../api/client';
 import LogEntryRow from '../analytics/LogEntryRow';
 import JobHistory from './JobHistory';
 
@@ -19,6 +19,15 @@ export default function DashboardOverview() {
   const { data: sites } = useSites();
   const [selectedSiteFilter, setSelectedSiteFilter] = useState<string | null>(null);
   const [timeRange, setTimeRange] = useState('24h');
+  const [backupAllJobId, setBackupAllJobId] = useState<string | null>(null);
+
+  const backupAll = useBackupAll();
+  const { data: backupAllJob } = useJob(backupAllJobId || '');
+
+  const handleBackupAll = async () => {
+    const job = await backupAll.mutateAsync();
+    setBackupAllJobId(job.id);
+  };
 
   const startTime = useMemo(() => {
     const range = TIME_RANGES.find(r => r.value === timeRange);
@@ -74,6 +83,38 @@ export default function DashboardOverview() {
         <p className="text-slate-500 mt-1">
           Organization-Wide Network Infrastructure Status
         </p>
+      </div>
+
+      {/* Global Actions */}
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
+        <h3 className="font-semibold text-slate-800 mb-3">Global Actions</h3>
+        <div className="flex items-center gap-4">
+          <button
+            onClick={handleBackupAll}
+            disabled={backupAll.isPending || backupAllJob?.status === 'running'}
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+          >
+            {backupAllJob?.status === 'running' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <HardDrive className="w-4 h-4" />
+            )}
+            {backupAllJob?.status === 'running' ? 'Backup Running...' : 'Backup All Devices'}
+          </button>
+
+          {backupAllJob?.status === 'success' && (
+            <span className="flex items-center gap-1.5 text-sm text-green-600">
+              <CheckCircle className="w-4 h-4" />
+              Backup complete
+            </span>
+          )}
+          {backupAllJob?.status === 'failed' && (
+            <span className="flex items-center gap-1.5 text-sm text-red-600">
+              <XCircle className="w-4 h-4" />
+              Backup failed — check job history
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Stats Cards */}

@@ -72,6 +72,30 @@ class PythonService {
   }
 
   /**
+   * Execute a Python script that takes no device IP argument (e.g. backup_all.py).
+   * Uses a 30-minute timeout to accommodate long-running bulk operations.
+   */
+  async runScriptNoArgs(scriptName: string): Promise<ExecResult> {
+    const scriptPath = `${config.python.scriptsPath}/${scriptName}.py`;
+    try {
+      console.log(`[Python] Running: python3 ${scriptPath}`);
+      const { stdout, stderr } = await execAsync(
+        `bash -c "python3 ${scriptPath}"`,
+        { timeout: 30 * 60 * 1000, maxBuffer: 50 * 1024 * 1024 }
+      );
+      return { success: true, stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
+    } catch (error: any) {
+      console.error(`[Python] ${scriptName} failed:`, error.message);
+      return {
+        success: false,
+        stdout: error.stdout?.trim() || '',
+        stderr: error.stderr?.trim() || error.message,
+        exitCode: error.code || 1,
+      };
+    }
+  }
+
+  /**
    * Verify python3 is available on the host.
    */
   async checkPython(): Promise<{ available: boolean; version?: string }> {

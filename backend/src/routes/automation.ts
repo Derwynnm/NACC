@@ -308,6 +308,54 @@ router.post('/backup/:deviceId', async (req: Request, res: Response) => {
 });
 
 /**
+ * POST /api/automation/backup-all
+ * Back up running configs for all active NetBox devices in parallel.
+ * Responds immediately with a job ID; backup_all.py runs in the background.
+ * Poll GET /api/automation/jobs/:id to track progress and final status.
+ */
+router.post('/backup-all', async (req: Request, res: Response) => {
+  try {
+    const jobId = generateJobId();
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const job: Job = {
+      id: jobId,
+      deviceId: 'all',
+      deviceIp: 'all',
+      deviceName: 'All Devices',
+      playbook: 'backup_all',
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    console.log(`[Automation] Starting backup-all job ${jobId}, user=${triggeredBy}`);
+
+    // Respond immediately so the frontend can start polling
+    res.json({ success: true, data: job });
+
+    // Run backup_all.py in the background (no await on the response)
+    pythonService.runScriptNoArgs('backup_all').then((result) => {
+      job.status = result.success ? 'success' : 'failed';
+      job.output = result.stdout;
+      job.completedAt = new Date();
+      if (!result.success) {
+        job.error = result.stderr || 'backup_all failed';
+        console.error(`[Automation] backup-all job ${jobId} failed: ${job.error}`);
+      } else {
+        console.log(`[Automation] backup-all job ${jobId} completed`);
+      }
+    });
+  } catch (error) {
+    console.error('Failed to start backup-all:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to start backup-all',
+    });
+  }
+});
+
+/**
  * GET /api/automation/jobs/:id
  * Get job status
  */

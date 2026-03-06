@@ -286,6 +286,20 @@ export function useBackupConfig() {
   });
 }
 
+export function useBackupAll() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<ApiResponse<AutomationJob>>('/automation/backup-all');
+      return data.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    },
+  });
+}
+
 // Health check
 export function useHealthCheck() {
   return useQuery({

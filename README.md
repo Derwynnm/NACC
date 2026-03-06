@@ -80,6 +80,7 @@ Copy `.env.example` to `.env` and configure:
 | `GITEA_BACKUP_REPO` | Gitea repo for config backups (format: `owner/repo`) |
 | `ADMIN_PASSWORD` | Application login password |
 | `PYTHON_SCRIPTS_PATH` | Absolute path to `scripts/python/` on the server |
+| `BACKUP_MAX_WORKERS` | Parallel threads for Backup All (default: 20) |
 | `NETWORK_USERNAME` | SSH username for network devices |
 | `NETWORK_PASSWORD` | SSH password for network devices |
 | `NETWORK_SECRET` | Enable secret for network devices |
@@ -114,6 +115,7 @@ Copy `.env.example` to `.env` and configure:
 | GET | `/api/automation/jobs/:id` | Job status and output |
 | GET | `/api/automation/playbooks` | List available scripts |
 | POST | `/api/automation/backup/:id` | Backup device config to Gitea |
+| POST | `/api/automation/backup-all` | Backup all devices in parallel (polls via job ID) |
 
 ## Automation Scripts
 
@@ -127,6 +129,7 @@ All scripts are read-only — no configuration changes are made to devices. Scri
 | `show_running.py` | `show running-config` | Current device configuration |
 | `show_power_inline.py` | `show power inline`, `show environment power all` | PoE power status |
 | `backup_config.py` | `show running-config` | Backup running config to Gitea via API |
+| `backup_all.py` | `show running-config` (all devices) | Bulk backup — all NetBox devices in parallel via `BACKUP_MAX_WORKERS` threads |
 
 ## Project Structure
 
