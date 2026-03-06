@@ -81,10 +81,13 @@ headers = {
 
 # Fetch existing file SHA (required by Gitea to update an existing file)
 get_resp = requests.get(api_url, headers=headers)
+print(f"[backup] GET {api_url} → {get_resp.status_code}", file=sys.stderr)
 if get_resp.status_code == 200:
     sha = get_resp.json().get('sha')
+    print(f"[backup] File exists, sha={sha}", file=sys.stderr)
 elif get_resp.status_code == 404:
     sha = None
+    print(f"[backup] File does not exist, will create", file=sys.stderr)
 else:
     print(f"[backup] GET failed {get_resp.status_code}: {get_resp.text}", file=sys.stderr)
     sys.exit(1)
