@@ -32,8 +32,9 @@ function swStatusToDeviceStatus(swStatus: string): DeviceNode['status'] {
 
 function categorizeSite(name: string): string {
   const n = name.toLowerCase();
-  if (n.includes('high school') || / hs$/.test(n) || / hs /.test(n)) return 'High Schools';
-  if (n.includes('middle') || n.includes('junior high'))               return 'Middle Schools';
+  if (n.includes('junior high'))                                        return 'Middle Schools'; // must come before 'high school' check
+  if (n.includes('high school') || / hs$/.test(n) || / hs /.test(n))  return 'High Schools';
+  if (n.includes('middle'))                                             return 'Middle Schools';
   if (
     n.includes('elementary') || n.includes('pre-k') ||
     n.includes('kindergart') || n.includes('pre-kindergart')
