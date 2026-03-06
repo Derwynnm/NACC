@@ -81,7 +81,13 @@ headers = {
 
 # Fetch existing file SHA (required by Gitea to update an existing file)
 get_resp = requests.get(api_url, headers=headers)
-sha = get_resp.json().get('sha') if get_resp.status_code == 200 else None
+if get_resp.status_code == 200:
+    sha = get_resp.json().get('sha')
+elif get_resp.status_code == 404:
+    sha = None
+else:
+    print(f"[backup] GET failed {get_resp.status_code}: {get_resp.text}", file=sys.stderr)
+    sys.exit(1)
 
 payload = {
     'message': f'Backup: {device_name} running-config',
@@ -91,7 +97,9 @@ if sha:
     payload['sha'] = sha
 
 put_resp = requests.put(api_url, headers=headers, json=payload)
-put_resp.raise_for_status()
+if not put_resp.ok:
+    print(f"[backup] Gitea PUT failed {put_resp.status_code}: {put_resp.text}", file=sys.stderr)
+    sys.exit(1)
 
 action = 'Updated' if sha else 'Created'
 print(f'{action} {gitea_repo}/{file_path}')
