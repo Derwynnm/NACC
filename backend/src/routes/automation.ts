@@ -1,10 +1,12 @@
 /**
- * Ansible automation routes -- triggers read-only playbooks
- * and tracks job status in-memory.
+ * Automation routes — triggers device commands and tracks job status in-memory.
+ * Show commands and backup_config are executed via Python scripts.
+ * ANSIBLE_COMMANDS is reserved for future config-push operations.
  */
 import { Router, Request, Response } from 'express';
 import { netboxService } from '../services/netbox.service';
 import { ansibleService } from '../services/ansible.service';
+import { pythonService } from '../services/python.service';
 
 const router = Router();
 
@@ -57,15 +59,49 @@ function getJobs(filters?: { deviceId?: string; status?: string }): Job[] {
   return jobs.sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
 }
 
-// Available read-only playbooks for PoC
-const ALLOWED_PLAYBOOKS = [
+// Commands executed via Python scripts (scripts/python/<name>.py)
+const PYTHON_COMMANDS = [
   'show_running',
   'show_version',
   'show_interfaces',
   'show_vlan',
   'show_power_inline',
-  'backup_config',
+  'backup_config', // SSH to device → get running config → push to Gitea API
 ];
+
+// Commands executed via Ansible playbooks — reserved for future config-push operations
+const ANSIBLE_COMMANDS: string[] = [
+  // Future: 'push_vlan', 'push_interface_description', etc.
+];
+
+// Combined allow-list used for validation — keeps existing validation logic unchanged
+const ALLOWED_PLAYBOOKS = [...PYTHON_COMMANDS, ...ANSIBLE_COMMANDS];
+
+/**
+ * Route a command to the correct execution backend.
+ * Python commands run scripts/python/<name>.py with the device IP.
+ * Ansible commands run ansible/playbooks/<name>.yml via the Ansible service.
+ * Both return the same ExecResult shape { success, stdout, stderr, exitCode }.
+ */
+async function executeCommand(
+  command: string,
+  deviceIp: string,
+  extraVars?: Record<string, string>
+): Promise<{ success: boolean; stdout: string; stderr: string; exitCode: number }> {
+  if (PYTHON_COMMANDS.includes(command)) {
+    console.log(`[Automation] Dispatching '${command}' to Python`);
+    if (command === 'backup_config' && extraVars) {
+      const extraArgs = [
+        extraVars.facility_id || 'unknown',
+        extraVars.device_name || 'unknown',
+      ];
+      return pythonService.runScript(command, deviceIp, extraArgs);
+    }
+    return pythonService.runScript(command, deviceIp);
+  }
+  console.log(`[Automation] Dispatching '${command}' to Ansible`);
+  return ansibleService.runAnsiblePlaybook(command, deviceIp, extraVars);
+}
 
 /**
  * POST /api/automation/run
@@ -131,8 +167,8 @@ router.post('/run', async (req: Request, res: Response) => {
 
     console.log(`[Automation] Starting job ${jobId}: playbook=${playbook}, device=${device.name} (${deviceIp}), user=${triggeredBy}`);
 
-    // Execute the Ansible playbook via Ansible
-    const result = await ansibleService.runAnsiblePlaybook(playbook, deviceIp, extraVars);
+    // Execute via Python or Ansible depending on command type
+    const result = await executeCommand(playbook, deviceIp, extraVars);
 
     // Update job with results
     if (result.success) {
@@ -143,7 +179,7 @@ router.post('/run', async (req: Request, res: Response) => {
     } else {
       job.status = 'failed';
       job.output = result.stdout;
-      job.error = result.stderr || 'Ansible playbook execution failed';
+      job.error = result.stderr || 'Command execution failed';
       job.completedAt = new Date();
       console.error(`[Automation] Job ${jobId} failed: ${job.error}`);
     }
@@ -222,12 +258,12 @@ router.post('/backup/:deviceId', async (req: Request, res: Response) => {
 
     console.log(`[Automation] Starting backup job ${jobId}: device=${device.name} (${deviceIp}), user=${triggeredBy}`);
 
-    // Execute the backup playbook via Ansible
+    // Execute backup via Python script (SSH to device → push to Gitea API)
     const extraVars = {
       device_name: device.name,
       facility_id: device.site?.facility || device.site?.slug || 'unknown',
     };
-    const result = await ansibleService.runAnsiblePlaybook('backup_config', deviceIp, extraVars);
+    const result = await executeCommand('backup_config', deviceIp, extraVars);
 
     // Update job with results
     if (result.success) {
@@ -349,8 +385,8 @@ router.post('/execute', async (req: Request, res: Response) => {
     const currentJobId = jobId || `job-${Date.now()}`;
     console.log(`[Automation] Execute request: playbook=${playbook}, device=${deviceIp}, job=${currentJobId}`);
 
-    // Execute the Ansible playbook via Ansible
-    const result = await ansibleService.runAnsiblePlaybook(playbook, deviceIp, extraVars);
+    // Execute via Python or Ansible depending on command type
+    const result = await executeCommand(playbook, deviceIp, extraVars);
 
     if (result.success) {
       console.log(`[Automation] Job ${currentJobId} completed successfully`);
@@ -431,6 +467,7 @@ router.get('/playbooks', async (_req: Request, res: Response) => {
       name,
       description: getPlaybookDescription(name),
       readOnly: !name.includes('backup'), // backup writes to Gitea, not device
+      backend: PYTHON_COMMANDS.includes(name) ? 'python' : 'ansible',
     })),
   });
 });

@@ -57,37 +57,29 @@ ansible-galaxy collection install cisco.ios ansible.netcommon 2>/dev/null || tru
 echo "  Done"
 
 # 4. Install npm dependencies
-# VirtualBox Shared Folders (vboxsf) can't handle the heavy I/O from npm install
-# (thousands of small files). We install node_modules on the VM's LOCAL disk and
-# bind-mount them over the shared folder locations. Source code stays on the SSD.
-LOCAL_MODULES="$HOME/.nacc-node-modules"
-echo "[4/5] Installing npm dependencies (on local disk to avoid vboxsf I/O issues)..."
+# Detect filesystem type. VirtualBox shared folders (vboxsf) can't handle the
+# heavy I/O from npm install (thousands of small files), so we install
+# node_modules on the VM's local disk and bind-mount them over the project dirs.
+# On a native filesystem (ext4, xfs, etc.) we just install directly.
+echo "[4/5] Installing npm dependencies..."
+FSTYPE=$(findmnt -n -o FSTYPE --target "$PROJECT_DIR" 2>/dev/null || echo "native")
 
-# Create local directories for node_modules
-mkdir -p "$LOCAL_MODULES/root"
-mkdir -p "$LOCAL_MODULES/backend"
-mkdir -p "$LOCAL_MODULES/frontend"
+if [ "$FSTYPE" = "vboxsf" ]; then
+    echo "  Detected vboxsf — installing to local disk with bind mounts..."
+    LOCAL_MODULES="$HOME/.nacc-node-modules"
+    mkdir -p "$LOCAL_MODULES/root" "$LOCAL_MODULES/backend" "$LOCAL_MODULES/frontend"
+    mkdir -p "$PROJECT_DIR/node_modules" "$PROJECT_DIR/backend/node_modules" "$PROJECT_DIR/frontend/node_modules"
+    sudo mount --bind "$LOCAL_MODULES/root"     "$PROJECT_DIR/node_modules"          2>/dev/null || true
+    sudo mount --bind "$LOCAL_MODULES/backend"  "$PROJECT_DIR/backend/node_modules"  2>/dev/null || true
+    sudo mount --bind "$LOCAL_MODULES/frontend" "$PROJECT_DIR/frontend/node_modules" 2>/dev/null || true
+else
+    echo "  Native filesystem ($FSTYPE) — installing directly..."
+fi
 
-# Create node_modules dirs on the shared folder (mount targets)
-mkdir -p "$PROJECT_DIR/node_modules"
-mkdir -p "$PROJECT_DIR/backend/node_modules"
-mkdir -p "$PROJECT_DIR/frontend/node_modules"
-
-# Bind-mount local dirs over the shared folder node_modules
-echo "  Mounting local node_modules over shared folder..."
-sudo mount --bind "$LOCAL_MODULES/root" "$PROJECT_DIR/node_modules" 2>/dev/null || true
-sudo mount --bind "$LOCAL_MODULES/backend" "$PROJECT_DIR/backend/node_modules" 2>/dev/null || true
-sudo mount --bind "$LOCAL_MODULES/frontend" "$PROJECT_DIR/frontend/node_modules" 2>/dev/null || true
-
-echo "  Installing root dependencies..."
 cd "$PROJECT_DIR"
 npm install --ignore-workspaces 2>/dev/null || npm install concurrently
-echo "  Installing backend dependencies..."
-cd "$PROJECT_DIR/backend"
-npm install
-echo "  Installing frontend dependencies..."
-cd "$PROJECT_DIR/frontend"
-npm install
+cd "$PROJECT_DIR/backend"  && npm install
+cd "$PROJECT_DIR/frontend" && npm install
 cd "$PROJECT_DIR"
 echo "  Done"
 
@@ -108,8 +100,11 @@ echo "============================================================"
 echo ""
 echo "  Next steps:"
 echo "    1. Edit .env with your credentials"
-echo "    2. Set ANSIBLE_PLAYBOOK_PATH to: $PROJECT_DIR/ansible/playbooks"
-echo "    3. Set ANSIBLE_INVENTORY_PATH to: $PROJECT_DIR/ansible/inventory/netbox.yml"
-echo "    4. Start the app (handles mounts + starts both servers):"
+echo "    2. Set PYTHON_SCRIPTS_PATH to: $PROJECT_DIR/scripts/python"
+echo "    3. Set ANSIBLE_PLAYBOOK_PATH to: $PROJECT_DIR/ansible/playbooks"
+echo "    4. Set ANSIBLE_INVENTORY_PATH to: $PROJECT_DIR/ansible/inventory/netbox.yml"
+echo "    5. Add your Python show scripts to: $PROJECT_DIR/scripts/python/"
+echo "       (see scripts/python/README.md for the script interface contract)"
+echo "    6. Start the app:"
 echo "         ./scripts/start-dev.sh"
 echo ""

@@ -2,6 +2,7 @@
 node_modules/
 
 # Environment
+.venv
 .env
 .env.local
 .env.*.local

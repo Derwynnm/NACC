@@ -51,10 +51,15 @@ export const config = {
     token: process.env.GITEA_TOKEN || '',
   },
 
-  // Ansible — playbook execution (native on Linux)
+  // Ansible — playbook execution (reserved for future config-push operations)
   ansible: {
     playbookPath: process.env.ANSIBLE_PLAYBOOK_PATH || '/opt/nacc/ansible/playbooks',
     inventoryPath: process.env.ANSIBLE_INVENTORY_PATH || '/opt/nacc/ansible/inventory/netbox.yml',
+  },
+
+  // Python scripts — executes show commands and backup_config directly
+  python: {
+    scriptsPath: process.env.PYTHON_SCRIPTS_PATH || '/opt/nacc/scripts/python',
   },
 
   // Network device credentials (Ansible uses these to SSH into switches)
