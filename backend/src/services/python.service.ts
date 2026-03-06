@@ -63,9 +63,12 @@ class PythonService {
    * Environment variables from .env (NETWORK_USERNAME, NETWORK_PASSWORD, GITEA_TOKEN, etc.)
    * are automatically inherited by the child process.
    */
-  async runScript(scriptName: string, deviceIp: string): Promise<ExecResult> {
+  async runScript(scriptName: string, deviceIp: string, extraArgs?: string[]): Promise<ExecResult> {
     const scriptPath = `${config.python.scriptsPath}/${scriptName}.py`;
-    return this.exec(`python3 ${scriptPath} ${deviceIp}`);
+    const args = extraArgs && extraArgs.length > 0
+      ? ' ' + extraArgs.map(a => `"${a.replace(/"/g, '\\"')}"`).join(' ')
+      : '';
+    return this.exec(`python3 ${scriptPath} ${deviceIp}${args}`);
   }
 
   /**

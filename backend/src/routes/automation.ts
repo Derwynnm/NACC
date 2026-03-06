@@ -90,6 +90,13 @@ async function executeCommand(
 ): Promise<{ success: boolean; stdout: string; stderr: string; exitCode: number }> {
   if (PYTHON_COMMANDS.includes(command)) {
     console.log(`[Automation] Dispatching '${command}' to Python`);
+    if (command === 'backup_config' && extraVars) {
+      const extraArgs = [
+        extraVars.facility_id || 'unknown',
+        extraVars.device_name || 'unknown',
+      ];
+      return pythonService.runScript(command, deviceIp, extraArgs);
+    }
     return pythonService.runScript(command, deviceIp);
   }
   console.log(`[Automation] Dispatching '${command}' to Ansible`);
