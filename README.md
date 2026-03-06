@@ -1,12 +1,12 @@
 # NACC — Network Automation Control Center
 
-A full-stack web application for managing Cisco Catalyst 9300/9200 switches across multiple sites. Provides device visibility via NetBox, real-time monitoring via SolarWinds, and read-only network automation via Ansible — all from a single pane of glass.
+A full-stack web application for managing Cisco Catalyst 9300/9200 switches across multiple sites. Provides device visibility via NetBox, real-time monitoring via SolarWinds, and network automation via Python scripts (SSH directly to devices) — all from a single pane of glass.
 
 ## Features
 
 - **Device Inventory** — Hierarchical site/device navigation with real-time status indicators sourced from NetBox
 - **Monitoring Dashboard** — Device health metrics (CPU, memory, response time, packet loss), events, alerts, and syslog aggregation via SolarWinds
-- **Network Automation** — Trigger read-only Ansible playbooks (show commands, config backup) from the UI with live output
+- **Network Automation** — Trigger Python show scripts and config backup from the UI with live output — SSH directly to devices via Netmiko
 - **Real-Time Updates** — WebSocket-powered status changes pushed to the browser instantly
 - **Configuration Backup** — Back up running configs to Gitea for version control
 - **Authentication** — Session-based login with server-side credential proxying (no secrets in the browser)
@@ -17,7 +17,7 @@ A full-stack web application for managing Cisco Catalyst 9300/9200 switches acro
 |-------|-----------|
 | Frontend | React 18, TypeScript, Vite, Tailwind CSS, Zustand, React Query |
 | Backend | Express, TypeScript, Socket.io |
-| Automation | Ansible, cisco.ios collection |
+| Automation | Python 3, Netmiko (Ansible reserved for future config-push operations) |
 | Inventory | NetBox (source of truth) |
 | Monitoring | SolarWinds (SWIS REST API) |
 | Version Control | Gitea |
@@ -27,8 +27,12 @@ A full-stack web application for managing Cisco Catalyst 9300/9200 switches acro
 ### Prerequisites
 
 - Node.js 20 LTS
-- Ansible with `cisco.ios` and `ansible.netcommon` collections (Linux only)
+- Python 3 with pip packages: `netmiko`, `python-dotenv`, `requests`
 - Access to NetBox, SolarWinds, and Gitea instances
+
+```bash
+pip install netmiko python-dotenv requests
+```
 
 ### Setup
 
@@ -45,7 +49,7 @@ npm install
 npm run dev
 ```
 
-**Linux (Ubuntu/Debian):**
+**Linux (native server or VirtualBox):**
 ```bash
 chmod +x scripts/setup-linux.sh
 ./scripts/setup-linux.sh
@@ -73,11 +77,14 @@ Copy `.env.example` to `.env` and configure:
 | `SOLARWINDS_VERIFY_SSL` | SSL verification (default: false) |
 | `GITEA_URL` | Gitea server URL |
 | `GITEA_TOKEN` | Gitea API token |
+| `GITEA_BACKUP_REPO` | Gitea repo for config backups (format: `owner/repo`) |
 | `ADMIN_PASSWORD` | Application login password |
-| `ANSIBLE_PLAYBOOK_PATH` | Absolute path to `ansible/playbooks/` |
-| `ANSIBLE_INVENTORY_PATH` | Absolute path to `ansible/inventory/netbox.yml` |
+| `PYTHON_SCRIPTS_PATH` | Absolute path to `scripts/python/` on the server |
 | `NETWORK_USERNAME` | SSH username for network devices |
 | `NETWORK_PASSWORD` | SSH password for network devices |
+| `NETWORK_SECRET` | Enable secret for network devices |
+| `ANSIBLE_PLAYBOOK_PATH` | Reserved — absolute path to `ansible/playbooks/` |
+| `ANSIBLE_INVENTORY_PATH` | Reserved — absolute path to `ansible/inventory/netbox.yml` |
 
 ## API Endpoints
 
@@ -102,24 +109,24 @@ Copy `.env.example` to `.env` and configure:
 | GET | `/api/solarwinds/devices/:ip/syslogs` | Syslog messages (Warning+) |
 | GET | `/api/solarwinds/events/recent` | Recent events across inventory |
 | GET | `/api/solarwinds/syslogs/recent` | Recent syslog across inventory |
-| POST | `/api/automation/run` | Trigger Ansible playbook |
+| POST | `/api/automation/run` | Trigger automation script |
 | GET | `/api/automation/jobs` | List automation jobs |
 | GET | `/api/automation/jobs/:id` | Job status and output |
-| GET | `/api/automation/playbooks` | List available playbooks |
-| POST | `/api/automation/backup/:id` | Backup device config |
+| GET | `/api/automation/playbooks` | List available scripts |
+| POST | `/api/automation/backup/:id` | Backup device config to Gitea |
 
-## Ansible Playbooks
+## Automation Scripts
 
-All playbooks are read-only — no configuration changes are made to devices.
+All scripts are read-only — no configuration changes are made to devices. Scripts live in `scripts/python/` and SSH directly to devices using Netmiko. See [`scripts/python/README.md`](scripts/python/README.md) for the interface contract.
 
-| Playbook | Command | Purpose |
-|----------|---------|---------|
-| `show_version` | `show version` | Device model, uptime, software version |
-| `show_interfaces` | `show ip interface brief` | Interface status and up/down counts |
-| `show_vlan` | `show vlan brief` | VLAN configuration |
-| `show_running` | `show running-config` | Current device configuration |
-| `show_power_inline` | `show power inline` | PoE power status |
-| `backup_config` | `show running-config` | Backup config to local file |
+| Script | Command(s) | Purpose |
+|--------|-----------|---------|
+| `show_version.py` | `show version` | Device model, uptime, software version |
+| `show_interfaces.py` | `show ip interface brief` | Interface status and up/down counts |
+| `show_vlan.py` | `show vlan brief` | VLAN configuration |
+| `show_running.py` | `show running-config` | Current device configuration |
+| `show_power_inline.py` | `show power inline`, `show environment power all` | PoE power status |
+| `backup_config.py` | `show running-config` | Backup running config to Gitea via API |
 
 ## Project Structure
 
@@ -130,8 +137,7 @@ NACC/
 │       ├── config/env.ts       # Environment config
 │       ├── middleware/auth.ts   # Authentication
 │       ├── routes/             # API route handlers
-│       ├── services/           # NetBox, SolarWinds, Ansible clients
-│       └── types/              # TypeScript interfaces
+│       └── services/           # NetBox, SolarWinds, Ansible, Python clients
 ├── frontend/                   # React application
 │   └── src/
 │       ├── api/client.ts       # API hooks (React Query)
@@ -139,11 +145,12 @@ NACC/
 │       ├── hooks/useSocket.ts  # WebSocket connection
 │       ├── store/              # Zustand state stores
 │       └── types/              # TypeScript types
-├── ansible/                    # Ansible playbooks and config
-│   ├── playbooks/              # Read-only show commands
-│   ├── inventory/              # NetBox dynamic inventory
-│   └── group_vars/             # Connection variables
-├── scripts/                    # Setup and dev scripts
+├── ansible/                    # Ansible playbooks (reserved for future config-push)
+│   ├── playbooks/
+│   ├── inventory/
+│   └── group_vars/
+├── scripts/
+│   ├── python/                 # Python show/backup scripts (Netmiko)
 │   ├── setup-linux.sh          # Linux environment setup
 │   ├── start-dev.sh            # Start dev servers
 │   └── mount-modules.sh        # VirtualBox mount helper
@@ -174,15 +181,11 @@ npm run frontend:dev     # Frontend only (port 5173)
 npm run build            # Production build
 ```
 
-### Linux VM (VirtualBox Shared Folder)
+### Linux Deployment
 
-If running on a VirtualBox VM with the project on a shared folder, the setup script handles vboxsf I/O limitations automatically by bind-mounting `node_modules` to the VM's local disk. After a VM reboot, run:
-
-```bash
-./scripts/mount-modules.sh
-# Or just use start-dev.sh which handles this automatically
-./scripts/start-dev.sh
-```
+The setup script auto-detects the filesystem type:
+- **Native server (git clone)** — installs npm packages directly in the project directory, no extra steps needed
+- **VirtualBox shared folder** — automatically bind-mounts `node_modules` to the VM's local disk to work around vboxsf I/O limitations. After a VM reboot, re-run `./scripts/start-dev.sh` (it handles remounting automatically)
 
 ## Architecture
 
