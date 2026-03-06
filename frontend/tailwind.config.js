@@ -7,18 +7,27 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Cisco-inspired colors
+        nacc: {
+          navy:    '#0f172a', // sidebar background
+          blue:    '#1d4ed8', // primary action color
+          sky:     '#0ea5e9', // accent / hover highlight
+          muted:   '#1e3a5f', // sidebar hover state
+        },
         cisco: {
-          blue: '#049fd9',
-          dark: '#1a1a2e',
+          blue: '#1d4ed8',
+          dark: '#0f172a',
           gray: '#6b7280',
         },
         status: {
-          healthy: '#22c55e',
-          warning: '#eab308',
+          healthy:  '#22c55e',
+          warning:  '#eab308',
           critical: '#ef4444',
-          unknown: '#6b7280',
+          unknown:  '#6b7280',
         },
+      },
+      backgroundImage: {
+        'header-gradient': 'linear-gradient(to right, #1e3a8a, #1d4ed8)',
+        'login-gradient':  'linear-gradient(135deg, #0f172a 0%, #1e3a8a 50%, #0f172a 100%)',
       },
     },
   },

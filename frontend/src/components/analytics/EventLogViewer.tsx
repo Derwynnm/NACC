@@ -1,64 +1,51 @@
 /**
- * SolarWinds monitoring panel with health summary bar, time range selector,
+ * SolarWinds monitoring panel — health summary bar, time range selector,
  * and two-column layout for events/alerts vs syslog.
  *
- * Falls back to a "not monitored" state when the device returns a 404 from
+ * Falls back to a "not monitored" state when the device returns 404 from
  * SolarWinds (i.e., the device IP is not tracked in Orion). When syslog data
  * is unavailable, events/alerts expand to full width.
  */
 import { useState, useMemo } from 'react';
-import { Activity, AlertTriangle, Clock, Cpu, HardDrive, Wifi, RefreshCw, FileText } from 'lucide-react';
+import {
+  Activity, AlertTriangle, Clock, Cpu, HardDrive, Wifi,
+  RefreshCw, FileText,
+} from 'lucide-react';
 import { useSWDeviceHealth, useSWDeviceLogs, useSWDeviceSyslogs } from '../../api/client';
 import LogEntryRow from './LogEntryRow';
 
 interface EventLogViewerProps {
-  deviceIp: string;
+  deviceIp:   string;
   deviceName: string;
 }
 
 const TIME_RANGES = [
-  { label: '1 Hour', value: '1h', ms: 60 * 60 * 1000 },
-  { label: '6 Hours', value: '6h', ms: 6 * 60 * 60 * 1000 },
-  { label: '24 Hours', value: '24h', ms: 24 * 60 * 60 * 1000 },
-  { label: '3 Days', value: '3d', ms: 3 * 24 * 60 * 60 * 1000 },
-  { label: '7 Days', value: '7d', ms: 7 * 24 * 60 * 60 * 1000 },
+  { label: '1 Hour',  value: '1h',  ms: 60 * 60 * 1000 },
+  { label: '6 Hours', value: '6h',  ms: 6  * 60 * 60 * 1000 },
+  { label: '24 Hours',value: '24h', ms: 24 * 60 * 60 * 1000 },
+  { label: '3 Days',  value: '3d',  ms: 3  * 24 * 60 * 60 * 1000 },
+  { label: '7 Days',  value: '7d',  ms: 7  * 24 * 60 * 60 * 1000 },
 ];
 
 export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerProps) {
   const [timeRange, setTimeRange] = useState('24h');
 
   const startTime = useMemo(() => {
-    const range = TIME_RANGES.find(r => r.value === timeRange);
-    if (!range) return undefined;
-    return new Date(Date.now() - range.ms).toISOString();
+    const range = TIME_RANGES.find((r) => r.value === timeRange);
+    return range ? new Date(Date.now() - range.ms).toISOString() : undefined;
   }, [timeRange]);
 
-  const { data: health, isLoading: healthLoading, error: healthError } = useSWDeviceHealth(deviceIp);
-  const { data: logs, isLoading: logsLoading, refetch: refetchLogs } = useSWDeviceLogs(
-    deviceIp,
-    startTime,
-    undefined,
-    50
-  );
-  const { data: syslogs, isLoading: syslogsLoading, refetch: refetchSyslogs, isError: syslogsError } = useSWDeviceSyslogs(
-    deviceIp,
-    startTime,
-    undefined,
-    50
-  );
+  const { data: health,  isLoading: healthLoading,  error: healthError  } = useSWDeviceHealth(deviceIp);
+  const { data: logs,    isLoading: logsLoading,    refetch: refetchLogs } = useSWDeviceLogs(deviceIp, startTime, undefined, 50);
+  const { data: syslogs, isLoading: syslogsLoading, refetch: refetchSyslogs, isError: syslogsError } = useSWDeviceSyslogs(deviceIp, startTime, undefined, 50);
 
-  const isLoading = healthLoading || logsLoading || syslogsLoading;
-  const notMonitored = healthError && (healthError as { response?: { status?: number } })?.response?.status === 404;
-
-  // If syslog endpoint returned data, show two-column layout; otherwise show events full-width
+  const isLoading      = healthLoading || logsLoading || syslogsLoading;
+  const notMonitored   = healthError && (healthError as { response?: { status?: number } })?.response?.status === 404;
   const hasSyslogSupport = !syslogsError && syslogs !== undefined;
 
-  // Filter logs to events/alerts only (exclude syslogs since they have their own column)
   const eventAlertLogs = useMemo(() => {
     if (!logs) return [];
-    // Only filter out syslogs if we're showing them in a separate column
-    if (hasSyslogSupport) return logs.filter(l => l.type !== 'syslog');
-    return logs;
+    return hasSyslogSupport ? logs.filter((l) => l.type !== 'syslog') : logs;
   }, [logs, hasSyslogSupport]);
 
   const handleRefresh = () => {
@@ -68,20 +55,20 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
 
   if (notMonitored) {
     return (
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-3">
+      <div className="card">
+        <div className="card-header">
           <div className="p-2 bg-slate-100 rounded-lg">
             <Activity className="w-5 h-5 text-slate-400" />
           </div>
           <div>
             <h3 className="font-semibold text-slate-800">SolarWinds Monitoring</h3>
-            <p className="text-xs text-slate-500">Events, Alerts & Syslog</p>
+            <p className="text-xs text-slate-500">Events, Alerts &amp; Syslog</p>
           </div>
         </div>
         <div className="p-6">
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 text-center">
-            <p className="text-yellow-700 font-medium">Not monitored in SolarWinds</p>
-            <p className="text-yellow-600 text-sm mt-1">
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-center">
+            <p className="text-amber-700 font-medium">Not monitored in SolarWinds</p>
+            <p className="text-amber-600 text-sm mt-1">
               {deviceName} ({deviceIp}) was not found in SolarWinds
             </p>
           </div>
@@ -91,19 +78,19 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
   }
 
   return (
-    <div className="bg-white rounded-lg shadow-sm border border-slate-200">
+    <div className="card">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-3">
+      <div className="card-header">
         <div className="p-2 bg-blue-100 rounded-lg">
           <Activity className="w-5 h-5 text-blue-600" />
         </div>
-        <div>
+        <div className="flex-1">
           <h3 className="font-semibold text-slate-800">SolarWinds Monitoring</h3>
-          <p className="text-xs text-slate-500">Events & Alerts{hasSyslogSupport ? ' & Syslog' : ''}</p>
+          <p className="text-xs text-slate-500">Events &amp; Alerts{hasSyslogSupport ? ' &amp; Syslog' : ''}</p>
         </div>
       </div>
 
-      <div className="p-6 space-y-6">
+      <div className="p-5 space-y-5">
         {isLoading ? (
           <div className="animate-pulse space-y-4">
             <div className="h-20 bg-slate-100 rounded" />
@@ -111,7 +98,7 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
           </div>
         ) : (
           <>
-            {/* Health Summary Bar */}
+            {/* Health Summary */}
             {health && <HealthSummary health={health} />}
 
             {/* Controls */}
@@ -123,7 +110,7 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
                   onChange={(e) => setTimeRange(e.target.value)}
                   className="text-sm border border-slate-300 rounded-md px-2 py-1 bg-white"
                 >
-                  {TIME_RANGES.map(r => (
+                  {TIME_RANGES.map((r) => (
                     <option key={r.value} value={r.value}>{r.label}</option>
                   ))}
                 </select>
@@ -137,51 +124,49 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
               </button>
             </div>
 
-            {/* Two-Column Layout: Events/Alerts | Syslog */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Left Column: Events & Alerts */}
+            {/* Two-Column Layout */}
+            <div className={`grid gap-4 ${hasSyslogSupport ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+              {/* Events & Alerts */}
               <div>
                 <div className="flex items-center gap-2 mb-3">
                   <Activity className="w-4 h-4 text-blue-500" />
-                  <h4 className="text-sm font-semibold text-slate-700">Events & Alerts</h4>
-                  <span className="text-xs text-slate-400">
-                    ({eventAlertLogs.length})
-                  </span>
+                  <h4 className="text-sm font-semibold text-slate-700">Events &amp; Alerts</h4>
+                  <span className="text-xs text-slate-400">({eventAlertLogs.length})</span>
                 </div>
                 {eventAlertLogs.length > 0 ? (
-                  <div className="space-y-2 max-h-96 overflow-y-auto">
+                  <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
                     {eventAlertLogs.map((entry) => (
                       <LogEntryRow key={entry.id} entry={entry} />
                     ))}
                   </div>
                 ) : (
-                  <div className="bg-green-50 border border-green-200 rounded-lg p-4 text-center">
-                    <p className="text-green-700 text-sm">No events or alerts</p>
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
+                    <p className="text-emerald-700 text-sm">No events or alerts</p>
                   </div>
                 )}
               </div>
 
-              {/* Right Column: Syslog */}
-              <div>
-                <div className="flex items-center gap-2 mb-3">
-                  <FileText className="w-4 h-4 text-purple-500" />
-                  <h4 className="text-sm font-semibold text-slate-700">Syslog Messages</h4>
-                  <span className="text-xs text-slate-400">
-                    ({syslogs?.length || 0})
-                  </span>
+              {/* Syslog */}
+              {hasSyslogSupport && (
+                <div>
+                  <div className="flex items-center gap-2 mb-3">
+                    <FileText className="w-4 h-4 text-purple-500" />
+                    <h4 className="text-sm font-semibold text-slate-700">Syslog Messages</h4>
+                    <span className="text-xs text-slate-400">({syslogs?.length || 0})</span>
+                  </div>
+                  {syslogs && syslogs.length > 0 ? (
+                    <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
+                      {syslogs.map((entry) => (
+                        <LogEntryRow key={entry.id} entry={entry} />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-center">
+                      <p className="text-slate-500 text-sm">No syslog messages</p>
+                    </div>
+                  )}
                 </div>
-                {syslogs && syslogs.length > 0 ? (
-                  <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {syslogs.map((entry) => (
-                      <LogEntryRow key={entry.id} entry={entry} />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-center">
-                    <p className="text-slate-500 text-sm">No syslog messages</p>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           </>
         )}
@@ -190,62 +175,68 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
   );
 }
 
-function HealthSummary({ health }: { health: { status: string; cpuLoad: number | null; memoryUsed: number | null; avgResponseTime: number | null; packetLoss: number | null } }) {
-  const statusColor = {
-    up: 'bg-green-400',
-    down: 'bg-red-400',
-    warning: 'bg-yellow-400',
-    unmanaged: 'bg-gray-400',
-    unknown: 'bg-gray-400',
-  }[health.status] || 'bg-gray-400';
+// ─── HealthSummary ────────────────────────────────────────────────────────────
 
-  const statusLabel = {
-    up: 'Up',
-    down: 'Down',
-    warning: 'Warning',
-    unmanaged: 'Unmanaged',
-    unknown: 'Unknown',
-  }[health.status] || 'Unknown';
+type HealthData = {
+  status: string;
+  cpuLoad: number | null;
+  memoryUsed: number | null;
+  avgResponseTime: number | null;
+  packetLoss: number | null;
+};
+
+function HealthSummary({ health }: { health: HealthData }) {
+  const statusDot: Record<string, string> = {
+    up:        'bg-emerald-400',
+    down:      'bg-red-500',
+    warning:   'bg-amber-400',
+    unmanaged: 'bg-slate-400',
+    unknown:   'bg-slate-400',
+  };
+  const statusLabel: Record<string, string> = {
+    up: 'Up', down: 'Down', warning: 'Warning', unmanaged: 'Unmanaged', unknown: 'Unknown',
+  };
+
+  const dot   = statusDot[health.status]   || 'bg-slate-400';
+  const label = statusLabel[health.status] || 'Unknown';
 
   return (
-    <div className="bg-gradient-to-r from-slate-50 to-slate-100 rounded-lg p-4">
-      <div className="flex items-center gap-6 flex-wrap">
+    <div className="bg-gradient-to-r from-blue-50 to-slate-50 border border-blue-100 rounded-lg p-4">
+      <div className="flex items-center gap-5 flex-wrap">
         {/* Status */}
         <div className="flex items-center gap-2">
-          <span className={`inline-block w-3 h-3 rounded-full ${statusColor}`} />
-          <span className="text-sm font-semibold text-slate-700">{statusLabel}</span>
+          <span className={`w-3 h-3 rounded-full ${dot}`} />
+          <span className="text-sm font-semibold text-slate-700">{label}</span>
         </div>
 
         {/* CPU */}
         {health.cpuLoad != null && (
           <div className="flex items-center gap-1.5">
-            <Cpu className="w-4 h-4 text-slate-400" />
-            <span className="text-sm text-slate-600">CPU</span>
-            <span className={`text-sm font-semibold ${health.cpuLoad > 80 ? 'text-red-600' : health.cpuLoad > 50 ? 'text-yellow-600' : 'text-green-600'}`}>
-              {Math.round(health.cpuLoad)}%
-            </span>
+            <Cpu className="w-4 h-4 text-blue-400" />
+            <span className="text-sm text-slate-500">CPU</span>
+            <span className={`text-sm font-semibold ${
+              health.cpuLoad > 80 ? 'text-red-600' : health.cpuLoad > 50 ? 'text-amber-600' : 'text-emerald-600'
+            }`}>{Math.round(health.cpuLoad)}%</span>
           </div>
         )}
 
         {/* Memory */}
         {health.memoryUsed != null && (
           <div className="flex items-center gap-1.5">
-            <HardDrive className="w-4 h-4 text-slate-400" />
-            <span className="text-sm text-slate-600">Memory</span>
-            <span className={`text-sm font-semibold ${health.memoryUsed > 80 ? 'text-red-600' : health.memoryUsed > 50 ? 'text-yellow-600' : 'text-green-600'}`}>
-              {Math.round(health.memoryUsed)}%
-            </span>
+            <HardDrive className="w-4 h-4 text-blue-400" />
+            <span className="text-sm text-slate-500">Memory</span>
+            <span className={`text-sm font-semibold ${
+              health.memoryUsed > 80 ? 'text-red-600' : health.memoryUsed > 50 ? 'text-amber-600' : 'text-emerald-600'
+            }`}>{Math.round(health.memoryUsed)}%</span>
           </div>
         )}
 
         {/* Response Time */}
         {health.avgResponseTime != null && (
           <div className="flex items-center gap-1.5">
-            <Wifi className="w-4 h-4 text-slate-400" />
-            <span className="text-sm text-slate-600">Response</span>
-            <span className="text-sm font-semibold text-slate-700">
-              {Math.round(health.avgResponseTime)}ms
-            </span>
+            <Wifi className="w-4 h-4 text-blue-400" />
+            <span className="text-sm text-slate-500">Response</span>
+            <span className="text-sm font-semibold text-slate-700">{Math.round(health.avgResponseTime)}ms</span>
           </div>
         )}
 
@@ -253,10 +244,8 @@ function HealthSummary({ health }: { health: { status: string; cpuLoad: number |
         {health.packetLoss != null && health.packetLoss > 0 && (
           <div className="flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-red-400" />
-            <span className="text-sm text-slate-600">Loss</span>
-            <span className="text-sm font-semibold text-red-600">
-              {health.packetLoss.toFixed(1)}%
-            </span>
+            <span className="text-sm text-slate-500">Loss</span>
+            <span className="text-sm font-semibold text-red-600">{health.packetLoss.toFixed(1)}%</span>
           </div>
         )}
       </div>

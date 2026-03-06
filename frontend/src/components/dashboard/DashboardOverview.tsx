@@ -1,16 +1,22 @@
 import { useState, useMemo } from 'react';
-import { Activity, Server, Building2, Wifi, Clock, RefreshCw, FileText, HardDrive, Loader2, CheckCircle, XCircle } from 'lucide-react';
+import {
+  Activity, Server, Building2, Wifi, Clock, RefreshCw,
+  FileText, HardDrive, Loader2, CheckCircle, XCircle,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useDashboard, useSites, useSWRecentEvents, useSWSiteEvents, useSWRecentSyslogs, useBackupAll, useJob } from '../../api/client';
+import {
+  useDashboard, useSites, useSWRecentEvents, useSWSiteEvents,
+  useSWRecentSyslogs, useBackupAll, useJob,
+} from '../../api/client';
 import LogEntryRow from '../analytics/LogEntryRow';
 import JobHistory from './JobHistory';
 
 const TIME_RANGES = [
-  { label: '1 Hour', value: '1h', ms: 60 * 60 * 1000 },
-  { label: '6 Hours', value: '6h', ms: 6 * 60 * 60 * 1000 },
-  { label: '24 Hours', value: '24h', ms: 24 * 60 * 60 * 1000 },
-  { label: '3 Days', value: '3d', ms: 3 * 24 * 60 * 60 * 1000 },
-  { label: '7 Days', value: '7d', ms: 7 * 24 * 60 * 60 * 1000 },
+  { label: '1 Hour',  value: '1h',  ms: 60 * 60 * 1000 },
+  { label: '6 Hours', value: '6h',  ms: 6  * 60 * 60 * 1000 },
+  { label: '24 Hours',value: '24h', ms: 24 * 60 * 60 * 1000 },
+  { label: '3 Days',  value: '3d',  ms: 3  * 24 * 60 * 60 * 1000 },
+  { label: '7 Days',  value: '7d',  ms: 7  * 24 * 60 * 60 * 1000 },
 ];
 
 export default function DashboardOverview() {
@@ -30,22 +36,15 @@ export default function DashboardOverview() {
   };
 
   const startTime = useMemo(() => {
-    const range = TIME_RANGES.find(r => r.value === timeRange);
-    if (!range) return undefined;
-    return new Date(Date.now() - range.ms).toISOString();
+    const range = TIME_RANGES.find((r) => r.value === timeRange);
+    return range ? new Date(Date.now() - range.ms).toISOString() : undefined;
   }, [timeRange]);
 
-  // Always call both hooks (React rules), enable based on filter
   const { data: globalEvents, isLoading: globalLoading } = useSWRecentEvents(50, startTime);
-  const { data: siteEvents, isLoading: siteLoading } = useSWSiteEvents(
-    selectedSiteFilter,
-    startTime,
-    100
-  );
-
+  const { data: siteEvents,   isLoading: siteLoading   } = useSWSiteEvents(selectedSiteFilter, startTime, 100);
   const { data: recentSyslogs, isLoading: syslogsLoading } = useSWRecentSyslogs(50, startTime);
 
-  const recentEvents = selectedSiteFilter ? siteEvents : globalEvents;
+  const recentEvents  = selectedSiteFilter ? siteEvents  : globalEvents;
   const eventsLoading = selectedSiteFilter ? siteLoading : globalLoading;
 
   if (isLoading) {
@@ -54,9 +53,7 @@ export default function DashboardOverview() {
         <div className="animate-pulse space-y-6">
           <div className="h-8 bg-slate-200 rounded w-48" />
           <div className="grid grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-24 bg-slate-200 rounded" />
-            ))}
+            {[1, 2, 3, 4].map((i) => <div key={i} className="h-24 bg-slate-200 rounded" />)}
           </div>
         </div>
       </div>
@@ -73,176 +70,151 @@ export default function DashboardOverview() {
     );
   }
 
-  const swConnected = dashboard?.solarwinds?.connected ?? false;
+  const swConnected    = dashboard?.solarwinds?.connected ?? false;
+  const totalCritical  = (dashboard?.devices.byStatus.critical  || 0)
+                       + (dashboard?.devices.byStatus.offline   || 0);
 
   return (
     <div className="p-6 space-y-6">
-      {/* Header */}
+      {/* ── Header ──────────────────────────────────────────── */}
       <div>
         <h2 className="text-2xl font-bold text-slate-800">Network Overview</h2>
-        <p className="text-slate-500 mt-1">
-          Organization-Wide Network Infrastructure Status
-        </p>
+        <p className="text-slate-500 mt-0.5 text-sm">Organization-Wide Network Infrastructure Status</p>
       </div>
 
-      {/* Global Actions */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-        <h3 className="font-semibold text-slate-800 mb-3">Global Actions</h3>
-        <div className="flex items-center gap-4">
+      {/* ── Global Actions ──────────────────────────────────── */}
+      <div className="card">
+        <div className="card-header">
+          <HardDrive className="w-5 h-5 text-blue-600" />
+          <h3 className="font-semibold text-slate-800">Global Actions</h3>
+        </div>
+        <div className="px-5 py-4 flex items-center gap-4">
           <button
             onClick={handleBackupAll}
             disabled={backupAll.isPending || backupAllJob?.status === 'running'}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium
+                       rounded-lg hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed
+                       transition-colors shadow-sm"
           >
-            {backupAllJob?.status === 'running' ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <HardDrive className="w-4 h-4" />
-            )}
-            {backupAllJob?.status === 'running' ? 'Backup Running...' : 'Backup All Devices'}
+            {backupAllJob?.status === 'running'
+              ? <Loader2 className="w-4 h-4 animate-spin" />
+              : <HardDrive className="w-4 h-4" />}
+            {backupAllJob?.status === 'running' ? 'Backup Running…' : 'Backup All Devices'}
           </button>
 
           {backupAllJob?.status === 'success' && (
-            <span className="flex items-center gap-1.5 text-sm text-green-600">
-              <CheckCircle className="w-4 h-4" />
-              Backup complete
+            <span className="flex items-center gap-1.5 text-sm text-emerald-600 font-medium">
+              <CheckCircle className="w-4 h-4" /> Backup complete
             </span>
           )}
           {backupAllJob?.status === 'failed' && (
-            <span className="flex items-center gap-1.5 text-sm text-red-600">
-              <XCircle className="w-4 h-4" />
-              Backup failed — check job history
+            <span className="flex items-center gap-1.5 text-sm text-red-600 font-medium">
+              <XCircle className="w-4 h-4" /> Backup failed — check job history
             </span>
           )}
         </div>
       </div>
 
-      {/* Stats Cards */}
+      {/* ── Stat Cards ──────────────────────────────────────── */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Sites */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
+        {/* Sites */}
+        <div className="stat-card stat-card-blue">
+          <div className="p-4 flex items-center gap-3">
             <div className="p-2 bg-blue-100 rounded-lg">
               <Building2 className="w-5 h-5 text-blue-600" />
             </div>
             <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {dashboard?.sites.total || 0}
-              </p>
+              <p className="text-2xl font-bold text-slate-800">{dashboard?.sites.total || 0}</p>
               <p className="text-sm text-slate-500">Sites</p>
             </div>
           </div>
         </div>
 
-        {/* Total Devices */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-100 rounded-lg">
-              <Server className="w-5 h-5 text-green-600" />
+        {/* Devices */}
+        <div className="stat-card stat-card-blue">
+          <div className="p-4 flex items-center gap-3">
+            <div className="p-2 bg-blue-100 rounded-lg">
+              <Server className="w-5 h-5 text-blue-600" />
             </div>
             <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {dashboard?.devices.total || 0}
-              </p>
+              <p className="text-2xl font-bold text-slate-800">{dashboard?.devices.total || 0}</p>
               <p className="text-sm text-slate-500">Devices</p>
             </div>
           </div>
         </div>
 
-        {/* SolarWinds Status */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className={`p-2 rounded-lg ${swConnected ? 'bg-green-100' : 'bg-red-100'}`}>
-              <Wifi className={`w-5 h-5 ${swConnected ? 'text-green-600' : 'text-red-600'}`} />
+        {/* SolarWinds */}
+        <div className={`stat-card ${swConnected ? 'stat-card-green' : 'stat-card-red'}`}>
+          <div className="p-4 flex items-center gap-3">
+            <div className={`p-2 rounded-lg ${swConnected ? 'bg-emerald-100' : 'bg-red-100'}`}>
+              <Wifi className={`w-5 h-5 ${swConnected ? 'text-emerald-600' : 'text-red-600'}`} />
             </div>
             <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {swConnected ? 'Online' : 'Offline'}
-              </p>
+              <p className="text-2xl font-bold text-slate-800">{swConnected ? 'Online' : 'Offline'}</p>
               <p className="text-sm text-slate-500">SolarWinds</p>
             </div>
           </div>
         </div>
 
-        {/* Devices Down/Critical */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-red-100 rounded-lg">
-              <Activity className="w-5 h-5 text-red-600" />
+        {/* Critical / Offline */}
+        <div className={`stat-card ${totalCritical > 0 ? 'stat-card-red' : 'stat-card-green'}`}>
+          <div className="p-4 flex items-center gap-3">
+            <div className={`p-2 rounded-lg ${totalCritical > 0 ? 'bg-red-100' : 'bg-emerald-100'}`}>
+              <Activity className={`w-5 h-5 ${totalCritical > 0 ? 'text-red-600' : 'text-emerald-600'}`} />
             </div>
             <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {(dashboard?.devices.byStatus.critical || 0) + (dashboard?.devices.byStatus.offline || 0)}
+              <p className={`text-2xl font-bold ${totalCritical > 0 ? 'text-red-700' : 'text-slate-800'}`}>
+                {totalCritical}
               </p>
-              <p className="text-sm text-slate-500">Critical/Offline</p>
+              <p className="text-sm text-slate-500">Critical / Offline</p>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Device Status Breakdown */}
+      {/* ── Status + Monitoring ──────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Device Status */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <h3 className="font-semibold text-slate-800 mb-4">Device Status</h3>
-          <div className="space-y-3">
-            <StatusBar
-              label="Healthy"
-              count={dashboard?.devices.byStatus.healthy || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-green-500"
-            />
-            <StatusBar
-              label="Warning"
-              count={dashboard?.devices.byStatus.warning || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-yellow-500"
-            />
-            <StatusBar
-              label="Critical"
-              count={dashboard?.devices.byStatus.critical || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-red-500"
-            />
-            <StatusBar
-              label="Unknown"
-              count={dashboard?.devices.byStatus.unknown || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-gray-400"
-            />
+        {/* Device Status Bars */}
+        <div className="card">
+          <div className="card-header">
+            <Activity className="w-5 h-5 text-blue-600" />
+            <h3 className="font-semibold text-slate-800">Device Status</h3>
+          </div>
+          <div className="px-5 py-4 space-y-3">
+            <StatusBar label="Healthy"  count={dashboard?.devices.byStatus.healthy  || 0} total={dashboard?.devices.total || 1} color="bg-emerald-500" />
+            <StatusBar label="Warning"  count={dashboard?.devices.byStatus.warning  || 0} total={dashboard?.devices.total || 1} color="bg-amber-400" />
+            <StatusBar label="Critical" count={dashboard?.devices.byStatus.critical || 0} total={dashboard?.devices.total || 1} color="bg-red-500" />
+            <StatusBar label="Unknown"  count={dashboard?.devices.byStatus.unknown  || 0} total={dashboard?.devices.total || 1} color="bg-slate-400" />
           </div>
         </div>
 
         {/* Monitoring Info */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <h3 className="font-semibold text-slate-800 mb-4">Monitoring</h3>
-          <div className="space-y-3">
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">SolarWinds</span>
-              <span className={`text-sm font-medium ${swConnected ? 'text-green-600' : 'text-red-600'}`}>
-                {swConnected ? 'Connected' : 'Disconnected'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">Total Devices</span>
-              <span className="text-sm font-medium text-slate-700">{dashboard?.devices.total || 0}</span>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">Healthy</span>
-              <span className="text-sm font-medium text-green-600">{dashboard?.devices.byStatus.healthy || 0}</span>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">Critical/Offline</span>
-              <span className="text-sm font-medium text-red-600">{(dashboard?.devices.byStatus.critical || 0) + (dashboard?.devices.byStatus.offline || 0)}</span>
-            </div>
+        <div className="card">
+          <div className="card-header">
+            <Wifi className="w-5 h-5 text-blue-600" />
+            <h3 className="font-semibold text-slate-800">Monitoring</h3>
+          </div>
+          <div className="px-5 py-4 space-y-2">
+            {[
+              { label: 'SolarWinds',     value: swConnected ? 'Connected' : 'Disconnected', accent: swConnected ? 'text-emerald-600' : 'text-red-600' },
+              { label: 'Total Devices',  value: String(dashboard?.devices.total || 0),        accent: 'text-slate-700' },
+              { label: 'Healthy',        value: String(dashboard?.devices.byStatus.healthy || 0), accent: 'text-emerald-600' },
+              { label: 'Critical / Offline', value: String(totalCritical),                   accent: totalCritical > 0 ? 'text-red-600' : 'text-slate-700' },
+            ].map(({ label, value, accent }) => (
+              <div key={label} className="flex items-center justify-between px-3 py-2 bg-slate-50 rounded-lg">
+                <span className="text-sm text-slate-600">{label}</span>
+                <span className={`text-sm font-semibold ${accent}`}>{value}</span>
+              </div>
+            ))}
           </div>
         </div>
       </div>
 
-      {/* Recent Events */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-semibold text-slate-800">Recent Events</h3>
+      {/* ── Recent Events ────────────────────────────────────── */}
+      <div className="card">
+        <div className="card-header">
+          <Activity className="w-5 h-5 text-blue-600" />
+          <h3 className="font-semibold text-slate-800 flex-1">Recent Events</h3>
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-slate-400" />
@@ -251,7 +223,7 @@ export default function DashboardOverview() {
                 onChange={(e) => setTimeRange(e.target.value)}
                 className="text-sm border border-slate-300 rounded-md px-2 py-1 bg-white"
               >
-                {TIME_RANGES.map(r => (
+                {TIME_RANGES.map((r) => (
                   <option key={r.value} value={r.value}>{r.label}</option>
                 ))}
               </select>
@@ -262,9 +234,9 @@ export default function DashboardOverview() {
               className="text-sm border border-slate-300 rounded-md px-2 py-1 bg-white"
             >
               <option value="">All Sites</option>
-              {sites?.map(site => (
+              {sites?.map((site) => (
                 <option key={site.facilityId} value={site.facilityId}>
-                  {site.facilityId} - {site.name}
+                  {site.facilityId} – {site.name}
                 </option>
               ))}
             </select>
@@ -281,35 +253,36 @@ export default function DashboardOverview() {
             </button>
           </div>
         </div>
-        {eventsLoading ? (
-          <div className="animate-pulse space-y-2">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-16 bg-slate-100 rounded" />
-            ))}
-          </div>
-        ) : recentEvents && recentEvents.length > 0 ? (
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {recentEvents.map(entry => (
-              <LogEntryRow key={entry.id} entry={entry} />
-            ))}
-          </div>
-        ) : (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4 text-center">
-            <p className="text-green-700 text-sm">No recent events</p>
-          </div>
-        )}
+
+        <div className="px-5 py-4">
+          {eventsLoading ? (
+            <div className="animate-pulse space-y-2">
+              {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+            </div>
+          ) : recentEvents && recentEvents.length > 0 ? (
+            <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
+              {recentEvents.map((entry) => (
+                <LogEntryRow key={entry.id} entry={entry} />
+              ))}
+            </div>
+          ) : (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
+              <p className="text-emerald-700 text-sm">No recent events</p>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Recent Syslog (Warning/Error/Critical) */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <FileText className="w-5 h-5 text-purple-600" />
-            <h3 className="font-semibold text-slate-800">Recent Syslog</h3>
-            <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
+      {/* ── Recent Syslog ────────────────────────────────────── */}
+      <div className="card">
+        <div className="card-header">
+          <FileText className="w-5 h-5 text-purple-600" />
+          <h3 className="font-semibold text-slate-800 flex-1">
+            Recent Syslog
+            <span className="ml-2 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
               Warning+
             </span>
-          </div>
+          </h3>
           <button
             onClick={() => queryClient.invalidateQueries({ queryKey: ['swRecentSyslogs'] })}
             className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition-colors"
@@ -319,65 +292,57 @@ export default function DashboardOverview() {
             Refresh
           </button>
         </div>
-        {syslogsLoading ? (
-          <div className="animate-pulse space-y-2">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-16 bg-slate-100 rounded" />
-            ))}
-          </div>
-        ) : recentSyslogs && recentSyslogs.length > 0 ? (
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {recentSyslogs.map(entry => (
-              <LogEntryRow key={entry.id} entry={entry} />
-            ))}
-          </div>
-        ) : (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4 text-center">
-            <p className="text-green-700 text-sm">No warning/critical syslog messages</p>
-          </div>
-        )}
+
+        <div className="px-5 py-4">
+          {syslogsLoading ? (
+            <div className="animate-pulse space-y-2">
+              {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+            </div>
+          ) : recentSyslogs && recentSyslogs.length > 0 ? (
+            <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
+              {recentSyslogs.map((entry) => (
+                <LogEntryRow key={entry.id} entry={entry} />
+              ))}
+            </div>
+          ) : (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
+              <p className="text-emerald-700 text-sm">No warning/critical syslog messages</p>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Job History */}
+      {/* ── Job History ──────────────────────────────────────── */}
       <JobHistory />
 
-      {/* Instructions */}
+      {/* ── Getting Started ──────────────────────────────────── */}
       <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-        <h3 className="font-semibold text-blue-800 mb-2">Getting Started</h3>
+        <h3 className="font-semibold text-blue-800 mb-1">Getting Started</h3>
         <p className="text-blue-700 text-sm">
-          Select a site from the left panel to expand it, then click on a device
-          to view its details, SolarWinds monitoring data, and automation options.
+          Select a site from the left panel to expand it, then click on a device to view its
+          details, SolarWinds monitoring data, and automation options.
         </p>
       </div>
     </div>
   );
 }
 
-function StatusBar({
-  label,
-  count,
-  total,
-  color
-}: {
-  label: string;
-  count: number;
-  total: number;
-  color: string;
-}) {
-  const percentage = total > 0 ? (count / total) * 100 : 0;
+// ─── StatusBar ────────────────────────────────────────────────────────────────
 
+function StatusBar({
+  label, count, total, color,
+}: { label: string; count: number; total: number; color: string }) {
+  const pct = total > 0 ? (count / total) * 100 : 0;
   return (
     <div className="flex items-center gap-3">
       <span className="text-sm text-slate-600 w-20">{label}</span>
-      <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+      <div className="flex-1 h-3 bg-slate-100 rounded-full overflow-hidden">
         <div
-          className={`h-full ${color} transition-all duration-300`}
-          style={{ width: `${percentage}%` }}
+          className={`h-full ${color} rounded-full transition-all duration-500`}
+          style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="text-sm font-medium text-slate-700 w-8 text-right">
-        {count}
-      </span>
+      <span className="text-sm font-semibold text-slate-700 w-8 text-right">{count}</span>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 /**
- * Device detail panel -- shows device info card, SolarWinds EventLogViewer,
+ * Device detail panel — shows device info card, SolarWinds EventLogViewer,
  * and automation actions (DeviceActions + CommandOutput).
  *
  * Handles both transformed DeviceNode and raw NetBox API shapes via safeString(),
@@ -16,28 +16,24 @@ interface DeviceDetailsProps {
   deviceId: number;
 }
 
-// Helper to safely extract string from value that might be object or string
 function safeString(value: unknown, fallback = 'Unknown'): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'object' && value !== null) {
-    // Try common NetBox nested property names
     const obj = value as Record<string, unknown>;
-    if (typeof obj.name === 'string') return obj.name;
+    if (typeof obj.name    === 'string') return obj.name;
     if (typeof obj.display === 'string') return obj.display;
-    if (typeof obj.model === 'string') return obj.model;
-    if (typeof obj.address === 'string') return obj.address.split('/')[0]; // IP addresses
+    if (typeof obj.model   === 'string') return obj.model;
+    if (typeof obj.address === 'string') return obj.address.split('/')[0];
   }
   return fallback;
 }
 
 function swStatusToDeviceStatus(swStatus: string): string {
   switch (swStatus) {
-    case 'up': return 'healthy';
-    case 'down': return 'critical';
-    case 'warning': return 'warning';
-    case 'unmanaged':
-    case 'unknown':
-    default: return 'unknown';
+    case 'up':       return 'healthy';
+    case 'down':     return 'critical';
+    case 'warning':  return 'warning';
+    default:         return 'unknown';
   }
 }
 
@@ -49,7 +45,7 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
     return (
       <div className="p-6">
         <div className="animate-pulse space-y-6">
-          <div className="h-32 bg-slate-200 rounded-lg" />
+          <div className="h-36 bg-slate-200 rounded-lg" />
           <div className="h-64 bg-slate-200 rounded-lg" />
           <div className="h-32 bg-slate-200 rounded-lg" />
         </div>
@@ -67,105 +63,85 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
     );
   }
 
-  // Extract values safely - handle both transformed DeviceNode and raw NetBox formats
-  const rawDevice = device as unknown as Record<string, unknown>;
+  const rawDevice  = device as unknown as Record<string, unknown>;
   const deviceName = safeString(rawDevice.name, 'Unknown Device');
-  const ipAddress = safeString(rawDevice.ip) !== 'Unknown'
+  const ipAddress  = safeString(rawDevice.ip) !== 'Unknown'
     ? safeString(rawDevice.ip)
     : safeString(rawDevice.primary_ip4, safeString(rawDevice.primary_ip, 'Not assigned'));
   const deviceRole = safeString(rawDevice.role);
-  const siteName = safeString(rawDevice.siteName) !== 'Unknown'
+  const siteName   = safeString(rawDevice.siteName) !== 'Unknown'
     ? safeString(rawDevice.siteName)
     : safeString(rawDevice.site);
   const deviceType = safeString(rawDevice.deviceType) !== 'Unknown'
     ? safeString(rawDevice.deviceType)
     : safeString(rawDevice.device_type);
 
-  // Get device ID safely (use from fetched data, fallback to prop)
   const safeDeviceId = typeof device.id === 'number' ? device.id : Number(device.id) || deviceId;
+
+  const effectiveStatus =
+    bulkHealth && ipAddress !== 'Not assigned' && bulkHealth[ipAddress]
+      ? swStatusToDeviceStatus(bulkHealth[ipAddress].status)
+      : device.status;
 
   return (
     <div className="p-6 space-y-6">
-      {/* Device Header */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-6">
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-4">
-            <div className="p-3 bg-slate-100 rounded-lg">
-              <Server className="w-8 h-8 text-slate-600" />
+      {/* ── Device Header Card ─────────────────────────────── */}
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden">
+        {/* Blue accent top strip */}
+        <div
+          className="h-1.5 w-full"
+          style={{ background: 'linear-gradient(to right, #1d4ed8, #0ea5e9)' }}
+        />
+        <div className="p-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <div className="p-3 bg-blue-50 rounded-xl border border-blue-100">
+                <Server className="w-8 h-8 text-blue-600" />
+              </div>
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">{deviceName}</h2>
+                <p className="text-slate-500 text-sm mt-0.5">{deviceType}</p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-2xl font-bold text-slate-800">{deviceName}</h2>
-              <p className="text-slate-500">{deviceType}</p>
-            </div>
+            <StatusIndicator status={effectiveStatus} size="lg" showLabel />
           </div>
-          <StatusIndicator
-            status={
-              (bulkHealth && ipAddress !== 'Not assigned' && bulkHealth[ipAddress])
-                ? swStatusToDeviceStatus(bulkHealth[ipAddress].status)
-                : device.status
-            }
-            size="lg"
-            showLabel
-          />
-        </div>
 
-        {/* Device Info Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6">
-          <InfoItem
-            icon={<Cpu className="w-4 h-4" />}
-            label="IP Address"
-            value={ipAddress}
-          />
-          <InfoItem
-            icon={<Hash className="w-4 h-4" />}
-            label="Role"
-            value={deviceRole}
-          />
-          <InfoItem
-            icon={<MapPin className="w-4 h-4" />}
-            label="Site"
-            value={siteName}
-          />
-          <InfoItem
-            icon={<Server className="w-4 h-4" />}
-            label="Type"
-            value={deviceType}
-          />
+          {/* Info Grid */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6 pt-5 border-t border-slate-100">
+            <InfoItem icon={<Cpu     className="w-4 h-4" />} label="IP Address" value={ipAddress} />
+            <InfoItem icon={<Hash    className="w-4 h-4" />} label="Role"       value={deviceRole} />
+            <InfoItem icon={<MapPin  className="w-4 h-4" />} label="Site"       value={siteName} />
+            <InfoItem icon={<Server  className="w-4 h-4" />} label="Type"       value={deviceType} />
+          </div>
         </div>
       </div>
 
-      {/* SolarWinds Monitoring */}
+      {/* ── SolarWinds Monitoring ──────────────────────────── */}
       <EventLogViewer deviceIp={ipAddress} deviceName={deviceName} />
 
-      {/* Command Output History */}
+      {/* ── Command Output History ─────────────────────────── */}
       <CommandOutput deviceId={safeDeviceId} />
 
-      {/* Automation Actions */}
+      {/* ── Automation Actions ─────────────────────────────── */}
       <DeviceActions device={device} />
     </div>
   );
 }
 
 function InfoItem({
-  icon,
-  label,
-  value
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: string | unknown;
-}) {
-  // Ensure value is always a string - handle objects gracefully
-  const displayValue = typeof value === 'object' && value !== null
-    ? (value as Record<string, unknown>).name as string || JSON.stringify(value)
-    : String(value ?? 'Unknown');
+  icon, label, value,
+}: { icon: React.ReactNode; label: string; value: string | unknown }) {
+  const displayValue =
+    typeof value === 'object' && value !== null
+      ? (value as Record<string, unknown>).name as string || JSON.stringify(value)
+      : String(value ?? 'Unknown');
 
   return (
-    <div className="flex items-start gap-2">
-      <div className="text-slate-400 mt-0.5">{icon}</div>
-      <div>
+    <div className="flex items-start gap-2 bg-blue-50/50 rounded-lg px-3 py-2.5 border border-blue-100/60">
+      <div className="text-blue-400 mt-0.5 flex-shrink-0">{icon}</div>
+      <div className="min-w-0">
         <p className="text-xs text-slate-500">{label}</p>
-        <p className="text-sm font-medium text-slate-700">{displayValue}</p>
+        <p className="text-sm font-semibold text-slate-700 truncate">{displayValue}</p>
       </div>
     </div>
   );
