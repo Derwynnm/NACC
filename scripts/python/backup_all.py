@@ -7,6 +7,8 @@ import sys
 import requests
 import base64
 import threading
+import time
+import random
 
 # --- Worker count: change here or set BACKUP_MAX_WORKERS in .env ---
 MAX_WORKERS = int(os.getenv('BACKUP_MAX_WORKERS', 20))
@@ -48,6 +50,14 @@ gitea_headers = {
 lock = threading.Lock()
 counter = [0]
 failed_count = [0]
+PROGRESS_INTERVAL = 10  # print a progress bar every N completions
+
+
+def print_progress(done, total, succeeded, failed):
+    pct = done / total if total else 0
+    filled = int(pct * 30)
+    bar = '█' * filled + '░' * (30 - filled)
+    print(f"  [{bar}] {pct:.0%}  {done}/{total}  ✓ {succeeded}  ✗ {failed}", flush=True)
 
 
 def backup_device(device):
@@ -71,26 +81,40 @@ def backup_device(device):
         file_path = f'{facility_id}/{device_name}.cfg'
         api_url = f'{gitea_url}/api/v1/repos/{gitea_repo}/contents/{file_path}'
 
-        get_resp = requests.get(api_url, headers=gitea_headers)
-        if get_resp.status_code == 200:
-            sha = get_resp.json().get('sha')
-        elif get_resp.status_code == 404:
-            sha = None
-        else:
-            raise Exception(f"Gitea GET failed {get_resp.status_code}: {get_resp.text}")
+        # Retry loop: re-fetch the SHA and retry on PushOutOfDate (non-fast-forward)
+        # which occurs when parallel workers commit to the same branch concurrently.
+        max_retries = 8
+        for attempt in range(max_retries):
+            get_resp = requests.get(api_url, headers=gitea_headers)
+            if get_resp.status_code == 200:
+                sha = get_resp.json().get('sha')
+            elif get_resp.status_code == 404:
+                sha = None
+            else:
+                raise Exception(f"Gitea GET failed {get_resp.status_code}: {get_resp.text}")
 
-        payload = {
-            'message': f'Backup: {device_name} running-config',
-            'content': base64.b64encode(output.encode()).decode(),
-        }
-        if sha:
-            payload['sha'] = sha
-            resp = requests.put(api_url, headers=gitea_headers, json=payload)
-        else:
-            resp = requests.post(api_url, headers=gitea_headers, json=payload)
+            payload = {
+                'message': f'Backup: {device_name} running-config',
+                'content': base64.b64encode(output.encode()).decode(),
+            }
+            if sha:
+                payload['sha'] = sha
+                resp = requests.put(api_url, headers=gitea_headers, json=payload)
+            else:
+                resp = requests.post(api_url, headers=gitea_headers, json=payload)
 
-        if not resp.ok:
+            if resp.ok:
+                break
+
+            if resp.status_code == 500 and 'PushOutOfDate' in resp.text:
+                # Another thread committed first; back off and retry with fresh SHA
+                wait = (2 ** attempt) * 0.25 + random.uniform(0, 0.5)
+                time.sleep(wait)
+                continue
+
             raise Exception(f"Gitea {'PUT' if sha else 'POST'} failed {resp.status_code}: {resp.text}")
+        else:
+            raise Exception(f"Gitea push failed after {max_retries} retries (PushOutOfDate conflict)")
 
         action = 'Updated' if sha else 'Created'
         return (True, device_name, host_ip, f"{action} {facility_id}/{device_name}.cfg")
@@ -108,11 +132,17 @@ with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             n = counter[0]
             if not success:
                 failed_count[0] += 1
+            do_progress = (n % PROGRESS_INTERVAL == 0) or (n == total)
+            snap_ok = n - failed_count[0]
+            snap_fail = failed_count[0]
 
         if success:
             print(f"[{n}/{total}] {device_name} ({host_ip}) → {message}", flush=True)
         else:
             print(f"[{n}/{total}] {device_name} ({host_ip}) → FAILED: {message}", flush=True)
+
+        if do_progress:
+            print_progress(n, total, snap_ok, snap_fail)
 
 succeeded = total - failed_count[0]
 print(f"\nDone: {succeeded} succeeded, {failed_count[0]} failed.", flush=True)
