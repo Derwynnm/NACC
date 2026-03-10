@@ -1,12 +1,13 @@
 /**
  * Hierarchical site/device navigation tree with real-time SolarWinds health overlay,
- * search filtering, and category grouping.
+ * search filtering, status filtering, and category grouping.
  *
  * Sites are organised into 4 collapsible categories:
  *   High Schools · Middle Schools · Elementary Schools · Administration
  *
  * Search matches against site names, facility IDs, device hostnames and IP addresses,
  * auto-expanding matching sites and categories.
+ * Status filters narrow the device list to one or more health states.
  */
 import { useState } from 'react';
 import {
@@ -43,7 +44,6 @@ function categorizeSite(name: string, tenant?: string): string {
     if (t === 'high school')   return 'High Schools';
     if (t === 'administration') return 'Administration';
   }
-  // Fallback: keyword match on name for sites without a tenant
   const n = name.toLowerCase();
   if (n.includes('junior high'))                                        return 'Middle Schools';
   if (n.includes('high school') || / hs$/.test(n) || / hs /.test(n))  return 'High Schools';
@@ -72,11 +72,23 @@ const CATEGORY_META: Record<Category, { icon: React.ReactNode; color: string; ac
   'Administration':    { icon: <Building2      className="w-3.5 h-3.5" />, color: 'text-amber-400',  accent: '#f59e0b' },
 };
 
+// ─── Status filter config ──────────────────────────────────────────────────────
+
+type DeviceStatus = DeviceNode['status'];
+
+const STATUS_FILTERS: { status: DeviceStatus; label: string; activeClass: string; dotClass: string }[] = [
+  { status: 'healthy',  label: 'Healthy',  activeClass: 'bg-emerald-600 text-white border-emerald-600', dotClass: 'bg-emerald-400' },
+  { status: 'warning',  label: 'Warning',  activeClass: 'bg-amber-500  text-white border-amber-500',   dotClass: 'bg-amber-400'   },
+  { status: 'critical', label: 'Critical', activeClass: 'bg-red-600    text-white border-red-600',     dotClass: 'bg-red-400'     },
+  { status: 'unknown',  label: 'Unknown',  activeClass: 'bg-slate-500  text-white border-slate-500',   dotClass: 'bg-slate-400'   },
+];
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function SiteTree() {
   const [searchTerm, setSearchTerm] = useState('');
-  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set(CATEGORIES));
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+  const [activeStatusFilters, setActiveStatusFilters] = useState<Set<DeviceStatus>>(new Set());
 
   const { data: sites,   isLoading: sitesLoading }   = useSites();
   const { data: devices, isLoading: devicesLoading } = useDevices();
@@ -88,6 +100,13 @@ export default function SiteTree() {
     setExpandedCategories(prev => {
       const next = new Set(prev);
       next.has(cat) ? next.delete(cat) : next.add(cat);
+      return next;
+    });
+
+  const toggleStatusFilter = (status: DeviceStatus) =>
+    setActiveStatusFilters(prev => {
+      const next = new Set(prev);
+      next.has(status) ? next.delete(status) : next.add(status);
       return next;
     });
 
@@ -109,18 +128,38 @@ export default function SiteTree() {
     return acc;
   }, {});
 
-  // Filter sites based on search
+  // Resolve effective status for a device (SolarWinds overrides NetBox status)
+  const getEffectiveStatus = (device: DeviceNode): DeviceStatus => {
+    if (!bulkHealth || !device.ip) return device.status;
+    const sw = bulkHealth[device.ip];
+    return sw ? swStatusToDeviceStatus(sw.status) : device.status;
+  };
+
+  const hasStatusFilter = activeStatusFilters.size > 0;
+
+  // Filter sites based on search and active status filters
   const filteredSites = (sites ?? []).filter((site) => {
-    if (!searchTerm) return true;
-    const term = searchTerm.toLowerCase();
-    const matchesSite =
-      site.name.toLowerCase().includes(term) ||
-      site.facilityId.toLowerCase().includes(term);
     const siteDevices = devicesByFacility[site.facilityId] ?? [];
-    const matchesDevice = siteDevices.some(
-      (d) => d.name.toLowerCase().includes(term) || d.ip.includes(term)
-    );
-    return matchesSite || matchesDevice;
+
+    // Text search
+    if (searchTerm) {
+      const term = searchTerm.toLowerCase();
+      const matchesSite =
+        site.name.toLowerCase().includes(term) ||
+        site.facilityId.toLowerCase().includes(term);
+      const matchesDevice = siteDevices.some(
+        (d) => d.name.toLowerCase().includes(term) || d.ip.includes(term)
+      );
+      if (!matchesSite && !matchesDevice) return false;
+    }
+
+    // Status filter — hide site if none of its devices match the active filters
+    if (hasStatusFilter) {
+      const hasMatch = siteDevices.some(d => activeStatusFilters.has(getEffectiveStatus(d)));
+      if (!hasMatch) return false;
+    }
+
+    return true;
   });
 
   const handleSearch = (term: string) => {
@@ -142,8 +181,9 @@ export default function SiteTree() {
 
   return (
     <div className="flex flex-col h-full text-slate-200">
-      {/* ── Search ─────────────────────────────────────────── */}
-      <div className="p-3" style={{ borderBottom: '1px solid rgba(51,65,85,0.6)' }}>
+      {/* ── Search + Filters ───────────────────────────────── */}
+      <div className="p-3 space-y-2" style={{ borderBottom: '1px solid rgba(51,65,85,0.6)' }}>
+        {/* Search input */}
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
           <input
@@ -155,6 +195,27 @@ export default function SiteTree() {
                        focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
             style={{ background: 'rgba(30,41,59,0.8)', border: '1px solid rgba(51,65,85,0.7)', color: '#cbd5e1' }}
           />
+        </div>
+
+        {/* Status filter pills */}
+        <div className="flex gap-1.5 flex-wrap">
+          {STATUS_FILTERS.map(({ status, label, activeClass, dotClass }) => {
+            const isActive = activeStatusFilters.has(status);
+            return (
+              <button
+                key={status}
+                onClick={() => toggleStatusFilter(status)}
+                className={`flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-full border transition-colors ${
+                  isActive
+                    ? activeClass
+                    : 'border-slate-600 text-slate-400 hover:border-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white/70' : dotClass}`} />
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -168,8 +229,8 @@ export default function SiteTree() {
               const catSites = grouped[category] ?? [];
               if (catSites.length === 0) return null;
 
-              const meta        = CATEGORY_META[category];
-              const isCatOpen   = expandedCategories.has(category);
+              const meta      = CATEGORY_META[category];
+              const isCatOpen = expandedCategories.has(category);
 
               return (
                 <div key={category}>
@@ -196,16 +257,16 @@ export default function SiteTree() {
                   {isCatOpen && (
                     <div className="pl-2">
                       {catSites.map((site) => {
-                        const siteDevices = devicesByFacility[site.facilityId] ?? [];
-                        const isSiteOpen  = expandedSites.has(site.facilityId);
+                        const allSiteDevices = devicesByFacility[site.facilityId] ?? [];
 
-                        const getEffectiveStatus = (device: DeviceNode): DeviceNode['status'] => {
-                          if (!bulkHealth || !device.ip) return device.status;
-                          const sw = bulkHealth[device.ip];
-                          return sw ? swStatusToDeviceStatus(sw.status) : device.status;
-                        };
+                        // When a status filter is active, only show matching devices
+                        const siteDevices = hasStatusFilter
+                          ? allSiteDevices.filter(d => activeStatusFilters.has(getEffectiveStatus(d)))
+                          : allSiteDevices;
 
-                        const statuses   = siteDevices.map(getEffectiveStatus);
+                        const isSiteOpen = expandedSites.has(site.facilityId);
+
+                        const statuses   = allSiteDevices.map(getEffectiveStatus);
                         const siteStatus = statuses.includes('critical') ? 'critical'
                           : statuses.includes('warning') ? 'warning'
                           : statuses.includes('unknown') ? 'unknown'
@@ -229,7 +290,7 @@ export default function SiteTree() {
                               </span>
                               <StatusIndicator status={siteStatus} size="sm" />
                               <span className="text-xs text-slate-600 ml-1 flex-shrink-0">
-                                {siteDevices.length}
+                                {hasStatusFilter ? `${siteDevices.length}/${allSiteDevices.length}` : allSiteDevices.length}
                               </span>
                             </button>
 
@@ -283,6 +344,14 @@ export default function SiteTree() {
       <div className="px-3 py-2.5 flex items-center justify-between"
         style={{ borderTop: '1px solid rgba(51,65,85,0.6)' }}>
         <span className="text-xs text-slate-500">{totalSites} sites · {totalDevices} devices</span>
+        {hasStatusFilter && (
+          <button
+            onClick={() => setActiveStatusFilters(new Set())}
+            className="text-xs text-slate-500 hover:text-slate-300 transition-colors"
+          >
+            Clear filters
+          </button>
+        )}
       </div>
     </div>
   );

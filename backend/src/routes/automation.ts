@@ -4,6 +4,7 @@
  * ANSIBLE_COMMANDS is reserved for future config-push operations.
  */
 import { Router, Request, Response } from 'express';
+import { writeFile, unlink } from 'fs/promises';
 import { netboxService } from '../services/netbox.service';
 import { ansibleService } from '../services/ansible.service';
 import { pythonService } from '../services/python.service';
@@ -317,11 +318,39 @@ router.post('/backup-all', async (req: Request, res: Response) => {
   try {
     const jobId = generateJobId();
     const triggeredBy = (req as any).user?.username || 'unknown';
+
+    // Fetch NACC's filtered inventory (access-switch + distribution-switch, active only)
+    // and build a site facility lookup so facility IDs match what's already in Gitea.
+    const [sites, devices] = await Promise.all([
+      netboxService.getSites(),
+      netboxService.getDevices(),
+    ]);
+    const siteIdToFacility = new Map<number, string>();
+    for (const site of sites) {
+      if (site.facility) siteIdToFacility.set(site.id, site.facility);
+    }
+    const deviceList = devices
+      .filter(d => d.primary_ip4?.address || d.primary_ip?.address)
+      .map(d => ({
+        ip: (d.primary_ip4?.address || d.primary_ip?.address || '').split('/')[0],
+        name: d.name,
+        facility_id: siteIdToFacility.get(d.site.id) || d.site.slug || 'unknown',
+      }));
+
+    if (deviceList.length === 0) {
+      res.status(400).json({ success: false, error: 'No devices with IP addresses found in NACC inventory' });
+      return;
+    }
+
+    // Write device list to temp file — script reads this instead of querying NetBox directly
+    const tmpFile = `/tmp/nacc-backup-${jobId}.json`;
+    await writeFile(tmpFile, JSON.stringify(deviceList));
+
     const job: Job = {
       id: jobId,
       deviceId: 'all',
       deviceIp: 'all',
-      deviceName: 'All Devices',
+      deviceName: `All Devices (${deviceList.length})`,
       playbook: 'backup_all',
       status: 'running',
       triggeredBy,
@@ -329,13 +358,13 @@ router.post('/backup-all', async (req: Request, res: Response) => {
     };
     addJob(job);
 
-    console.log(`[Automation] Starting backup-all job ${jobId}, user=${triggeredBy}`);
+    console.log(`[Automation] Starting backup-all job ${jobId}: ${deviceList.length} devices, user=${triggeredBy}`);
 
     // Respond immediately so the frontend can start polling
     res.json({ success: true, data: job });
 
-    // Run backup_all.py in the background (no await on the response)
-    pythonService.runScriptNoArgs('backup_all').then((result) => {
+    // Run backup_all.py in the background — pass temp file path as argv[1]
+    pythonService.runScriptNoArgs('backup_all', [tmpFile]).then((result) => {
       job.status = result.success ? 'success' : 'failed';
       job.output = result.stdout;
       job.completedAt = new Date();
@@ -345,6 +374,7 @@ router.post('/backup-all', async (req: Request, res: Response) => {
       } else {
         console.log(`[Automation] backup-all job ${jobId} completed`);
       }
+      unlink(tmpFile).catch(() => {}); // cleanup temp file
     });
   } catch (error) {
     console.error('Failed to start backup-all:', error);

@@ -75,12 +75,14 @@ class PythonService {
    * Execute a Python script that takes no device IP argument (e.g. backup_all.py).
    * Uses a 30-minute timeout to accommodate long-running bulk operations.
    */
-  async runScriptNoArgs(scriptName: string): Promise<ExecResult> {
+  async runScriptNoArgs(scriptName: string, args: string[] = []): Promise<ExecResult> {
     const scriptPath = `${config.python.scriptsPath}/${scriptName}.py`;
+    const argsStr = args.map(a => `"${a.replace(/"/g, '\\"')}"`).join(' ');
+    const cmd = args.length > 0 ? `python3 ${scriptPath} ${argsStr}` : `python3 ${scriptPath}`;
     try {
-      console.log(`[Python] Running: python3 ${scriptPath}`);
+      console.log(`[Python] Running: ${cmd}`);
       const { stdout, stderr } = await execAsync(
-        `bash -c "python3 ${scriptPath}"`,
+        `bash -c "${cmd.replace(/"/g, '\\"')}"`,
         { timeout: 30 * 60 * 1000, maxBuffer: 50 * 1024 * 1024 }
       );
       return { success: true, stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
