@@ -91,8 +91,8 @@ router.get('/sites/:facilityId/events', async (req: Request, res: Response) => {
       )
     );
 
-    // Merge, sort, and limit
-    const merged = allLogs.flat();
+    // Merge, exclude syslogs (those belong in the syslog column), sort, and limit
+    const merged = allLogs.flat().filter(e => e.type !== 'syslog');
     merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
     res.json({ success: true, data: merged.slice(0, maxLimit) });
