@@ -195,6 +195,25 @@ export function useSWRecentSyslogs(limit?: number, startTime?: string) {
   });
 }
 
+// SolarWinds Site Syslogs (aggregated Warning+ syslog for a facility)
+export function useSWSiteSyslogs(facilityId: string | null, startTime?: string, limit?: number) {
+  return useQuery({
+    queryKey: ['swSiteSyslogs', facilityId, startTime, limit],
+    queryFn: async () => {
+      const params: Record<string, string | number> = {};
+      if (startTime) params.startTime = startTime;
+      if (limit) params.limit = limit;
+      const { data } = await api.get<ApiResponse<SWLogEntry[]>>(
+        `/solarwinds/sites/${facilityId}/syslogs`,
+        { params }
+      );
+      return data.data;
+    },
+    enabled: !!facilityId,
+    refetchInterval: 60000,
+  });
+}
+
 // SolarWinds Site Events (aggregated for a facility)
 export function useSWSiteEvents(facilityId: string | null, startTime?: string, limit?: number) {
   return useQuery({

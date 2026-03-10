@@ -204,6 +204,71 @@ router.get('/devices/:ip/alerts/history', async (req: Request, res: Response) =>
 });
 
 /**
+ * GET /api/solarwinds/sites/:facilityId/syslogs
+ * Get aggregated syslog messages for all devices at a site
+ */
+router.get('/sites/:facilityId/syslogs', async (req: Request, res: Response) => {
+  try {
+    const { facilityId } = req.params;
+    const { startTime, endTime, limit } = req.query;
+
+    const devices = await netboxService.getDeviceNodes();
+    const siteDevices = devices.filter(
+      d => d.facilityId === facilityId.toUpperCase()
+    );
+    const ips = siteDevices.map(d => d.ip).filter(ip => ip && ip !== '');
+
+    if (ips.length === 0) {
+      res.json({ success: true, data: [] });
+      return;
+    }
+
+    const maxLimit = limit ? parseInt(limit as string, 10) : 100;
+
+    const allSyslogs = await Promise.all(
+      ips.map(ip =>
+        solarwindsService.getDeviceSyslogs(
+          ip,
+          startTime as string | undefined,
+          endTime as string | undefined,
+          maxLimit
+        ).catch(() => [])
+      )
+    );
+
+    // Map to SWLogEntry format, merge, sort, limit
+    const merged = allSyslogs.flat().map(s => ({
+      id: `syslog-${s.SyslogID}`,
+      type: 'syslog' as const,
+      timestamp: s.DateTime,
+      message: s.Message || `Syslog from ${s.Hostname}`,
+      severity: (() => {
+        const sev = s.Severity;
+        if (typeof sev === 'string') {
+          const lower = sev.toLowerCase();
+          if (['emergency', 'alert', 'critical', 'error'].includes(lower)) return 'critical' as const;
+          if (['warning', 'notice'].includes(lower)) return 'warning' as const;
+          return 'info' as const;
+        }
+        if (sev <= 3) return 'critical' as const;
+        if (sev <= 5) return 'warning' as const;
+        return 'info' as const;
+      })(),
+      source: s.Hostname || 'Syslog',
+    }));
+
+    merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    res.json({ success: true, data: merged.slice(0, maxLimit) });
+  } catch (error) {
+    console.error('Failed to get site syslogs:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch site syslogs from SolarWinds',
+    });
+  }
+});
+
+/**
  * GET /api/solarwinds/syslog/discover
  * Discover available syslog entities in SolarWinds catalog (debug endpoint)
  */

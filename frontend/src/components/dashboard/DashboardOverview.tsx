@@ -6,7 +6,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import {
   useDashboard, useSites, useSWRecentEvents, useSWSiteEvents,
-  useSWRecentSyslogs, useBackupAll, useJob,
+  useSWRecentSyslogs, useSWSiteSyslogs, useBackupAll, useJob,
 } from '../../api/client';
 import LogEntryRow from '../analytics/LogEntryRow';
 import JobHistory from './JobHistory';
@@ -40,12 +40,15 @@ export default function DashboardOverview() {
     return range ? new Date(Date.now() - range.ms).toISOString() : undefined;
   }, [timeRange]);
 
-  const { data: globalEvents, isLoading: globalLoading } = useSWRecentEvents(50, startTime);
-  const { data: siteEvents,   isLoading: siteLoading   } = useSWSiteEvents(selectedSiteFilter, startTime, 100);
-  const { data: recentSyslogs, isLoading: syslogsLoading } = useSWRecentSyslogs(50, startTime);
+  const { data: globalEvents,  isLoading: globalLoading  } = useSWRecentEvents(50, startTime);
+  const { data: siteEvents,    isLoading: siteLoading    } = useSWSiteEvents(selectedSiteFilter, startTime, 100);
+  const { data: globalSyslogs, isLoading: globalSyslogsLoading } = useSWRecentSyslogs(50, startTime);
+  const { data: siteSyslogs,   isLoading: siteSyslogsLoading   } = useSWSiteSyslogs(selectedSiteFilter, startTime, 100);
 
-  const recentEvents  = selectedSiteFilter ? siteEvents  : globalEvents;
-  const eventsLoading = selectedSiteFilter ? siteLoading : globalLoading;
+  const recentEvents   = selectedSiteFilter ? siteEvents   : globalEvents;
+  const eventsLoading  = selectedSiteFilter ? siteLoading  : globalLoading;
+  const recentSyslogs  = selectedSiteFilter ? siteSyslogs  : globalSyslogs;
+  const syslogsLoading = selectedSiteFilter ? siteSyslogsLoading : globalSyslogsLoading;
 
   if (isLoading) {
     return (
@@ -245,6 +248,7 @@ export default function DashboardOverview() {
                 queryClient.invalidateQueries({ queryKey: ['swRecentEvents'] });
                 queryClient.invalidateQueries({ queryKey: ['swSiteEvents'] });
                 queryClient.invalidateQueries({ queryKey: ['swRecentSyslogs'] });
+                queryClient.invalidateQueries({ queryKey: ['swSiteSyslogs'] });
               }}
               className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition-colors"
               title="Refresh"
