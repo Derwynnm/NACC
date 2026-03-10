@@ -210,11 +210,11 @@ export default function DashboardOverview() {
         </div>
       </div>
 
-      {/* ── Recent Events ────────────────────────────────────── */}
+      {/* ── Events & Syslog ──────────────────────────────────── */}
       <div className="card">
         <div className="card-header">
           <Activity className="w-5 h-5 text-blue-600" />
-          <h3 className="font-semibold text-slate-800 flex-1">Recent Events</h3>
+          <h3 className="font-semibold text-slate-800 flex-1">Events & Syslog</h3>
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-slate-400" />
@@ -244,71 +244,72 @@ export default function DashboardOverview() {
               onClick={() => {
                 queryClient.invalidateQueries({ queryKey: ['swRecentEvents'] });
                 queryClient.invalidateQueries({ queryKey: ['swSiteEvents'] });
+                queryClient.invalidateQueries({ queryKey: ['swRecentSyslogs'] });
               }}
               className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition-colors"
-              title="Refresh events"
+              title="Refresh"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${eventsLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${eventsLoading || syslogsLoading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
           </div>
         </div>
 
         <div className="px-5 py-4">
-          {eventsLoading ? (
-            <div className="animate-pulse space-y-2">
-              {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Events & Alerts */}
+            <div>
+              <div className="flex items-center gap-2 mb-3">
+                <Activity className="w-4 h-4 text-blue-500" />
+                <h4 className="text-sm font-semibold text-slate-700">Events & Alerts</h4>
+                <span className="text-xs text-slate-400">({recentEvents?.length ?? 0})</span>
+              </div>
+              {eventsLoading ? (
+                <div className="animate-pulse space-y-2">
+                  {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+                </div>
+              ) : recentEvents && recentEvents.length > 0 ? (
+                <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
+                  {recentEvents.map((entry) => (
+                    <LogEntryRow key={entry.id} entry={entry} />
+                  ))}
+                </div>
+              ) : (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
+                  <p className="text-emerald-700 text-sm">No recent events</p>
+                </div>
+              )}
             </div>
-          ) : recentEvents && recentEvents.length > 0 ? (
-            <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
-              {recentEvents.map((entry) => (
-                <LogEntryRow key={entry.id} entry={entry} />
-              ))}
-            </div>
-          ) : (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
-              <p className="text-emerald-700 text-sm">No recent events</p>
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* ── Recent Syslog ────────────────────────────────────── */}
-      <div className="card">
-        <div className="card-header">
-          <FileText className="w-5 h-5 text-purple-600" />
-          <h3 className="font-semibold text-slate-800 flex-1">
-            Recent Syslog
-            <span className="ml-2 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
-              Warning+
-            </span>
-          </h3>
-          <button
-            onClick={() => queryClient.invalidateQueries({ queryKey: ['swRecentSyslogs'] })}
-            className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition-colors"
-            title="Refresh syslog"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syslogsLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-
-        <div className="px-5 py-4">
-          {syslogsLoading ? (
-            <div className="animate-pulse space-y-2">
-              {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+            {/* Syslog Messages */}
+            <div>
+              <div className="flex items-center gap-2 mb-3">
+                <FileText className="w-4 h-4 text-purple-500" />
+                <h4 className="text-sm font-semibold text-slate-700">
+                  Syslog Messages
+                  <span className="ml-2 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
+                    Warning+
+                  </span>
+                </h4>
+                <span className="text-xs text-slate-400">({recentSyslogs?.length ?? 0})</span>
+              </div>
+              {syslogsLoading ? (
+                <div className="animate-pulse space-y-2">
+                  {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+                </div>
+              ) : recentSyslogs && recentSyslogs.length > 0 ? (
+                <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
+                  {recentSyslogs.map((entry) => (
+                    <LogEntryRow key={entry.id} entry={entry} />
+                  ))}
+                </div>
+              ) : (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
+                  <p className="text-emerald-700 text-sm">No warning/critical syslog messages</p>
+                </div>
+              )}
             </div>
-          ) : recentSyslogs && recentSyslogs.length > 0 ? (
-            <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
-              {recentSyslogs.map((entry) => (
-                <LogEntryRow key={entry.id} entry={entry} />
-              ))}
-            </div>
-          ) : (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 text-center">
-              <p className="text-emerald-700 text-sm">No warning/critical syslog messages</p>
-            </div>
-          )}
+          </div>
         </div>
       </div>
 

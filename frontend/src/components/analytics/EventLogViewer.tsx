@@ -62,7 +62,7 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
           </div>
           <div>
             <h3 className="font-semibold text-slate-800">SolarWinds Monitoring</h3>
-            <p className="text-xs text-slate-500">Events, Alerts &amp; Syslog</p>
+            <p className="text-xs text-slate-500">Events, Alerts & Syslog</p>
           </div>
         </div>
         <div className="p-6">
@@ -86,7 +86,7 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
         </div>
         <div className="flex-1">
           <h3 className="font-semibold text-slate-800">SolarWinds Monitoring</h3>
-          <p className="text-xs text-slate-500">Events &amp; Alerts{hasSyslogSupport ? ' &amp; Syslog' : ''}</p>
+          <p className="text-xs text-slate-500">Events & Alerts{hasSyslogSupport ? ' & Syslog' : ''}</p>
         </div>
       </div>
 
@@ -130,7 +130,7 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
               <div>
                 <div className="flex items-center gap-2 mb-3">
                   <Activity className="w-4 h-4 text-blue-500" />
-                  <h4 className="text-sm font-semibold text-slate-700">Events &amp; Alerts</h4>
+                  <h4 className="text-sm font-semibold text-slate-700">Events & Alerts</h4>
                   <span className="text-xs text-slate-400">({eventAlertLogs.length})</span>
                 </div>
                 {eventAlertLogs.length > 0 ? (

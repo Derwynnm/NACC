@@ -289,14 +289,17 @@ class SolarWindsService {
    * Handles both string-based severity (OLM: 'Error', 'Warning', etc.)
    * and numeric severity (RFC 5424: 0=Emergency ... 4=Warning).
    */
-  private addSeverityFilter(cols: { severity: string | null }): string {
-    if (!cols.severity) return '';
+  private addSeverityFilter(cols: { severity: string | null; message: string }): string {
+    // Suppress high-volume link flap noise — these flood the syslog view
+    const noiseFilter = ` AND s.${cols.message} NOT LIKE '%LINK-3-UPDOWN%'`;
+
+    if (!cols.severity) return noiseFilter;
 
     if (this.syslogSeverityType === 'string') {
-      return ` AND s.${cols.severity} IN ('Emergency', 'Alert', 'Critical', 'Error', 'Warning')`;
+      return ` AND s.${cols.severity} IN ('Emergency', 'Alert', 'Critical', 'Error', 'Warning')${noiseFilter}`;
     }
     // Numeric: RFC 5424 severity 0-4
-    return ` AND s.${cols.severity} <= 4`;
+    return ` AND s.${cols.severity} <= 4${noiseFilter}`;
   }
 
   /**
