@@ -40,15 +40,17 @@ export default function DashboardOverview() {
     return range ? new Date(Date.now() - range.ms).toISOString() : undefined;
   }, [timeRange]);
 
-  const { data: globalEvents,  isLoading: globalLoading  } = useSWRecentEvents(50, startTime);
-  const { data: siteEvents,    isLoading: siteLoading    } = useSWSiteEvents(selectedSiteFilter, startTime, 100);
-  const { data: globalSyslogs, isLoading: globalSyslogsLoading } = useSWRecentSyslogs(50, startTime);
-  const { data: siteSyslogs,   isLoading: siteSyslogsLoading   } = useSWSiteSyslogs(selectedSiteFilter, startTime, 100);
+  const { data: globalEvents,  isLoading: globalLoading,        isError: globalEventsError        } = useSWRecentEvents(100, startTime);
+  const { data: siteEvents,    isLoading: siteLoading,          isError: siteEventsError          } = useSWSiteEvents(selectedSiteFilter, startTime, 100);
+  const { data: globalSyslogs, isLoading: globalSyslogsLoading, isError: globalSyslogsError       } = useSWRecentSyslogs(100, startTime);
+  const { data: siteSyslogs,   isLoading: siteSyslogsLoading,   isError: siteSyslogsError         } = useSWSiteSyslogs(selectedSiteFilter, startTime, 100);
 
   const recentEvents   = selectedSiteFilter ? siteEvents   : globalEvents;
   const eventsLoading  = selectedSiteFilter ? siteLoading  : globalLoading;
+  const eventsError    = selectedSiteFilter ? siteEventsError  : globalEventsError;
   const recentSyslogs  = selectedSiteFilter ? siteSyslogs  : globalSyslogs;
   const syslogsLoading = selectedSiteFilter ? siteSyslogsLoading : globalSyslogsLoading;
+  const syslogsError   = selectedSiteFilter ? siteSyslogsError  : globalSyslogsError;
 
   if (isLoading) {
     return (
@@ -272,6 +274,10 @@ export default function DashboardOverview() {
                 <div className="animate-pulse space-y-2">
                   {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
                 </div>
+              ) : eventsError ? (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-center">
+                  <p className="text-red-700 text-sm">Failed to load events</p>
+                </div>
               ) : recentEvents && recentEvents.length > 0 ? (
                 <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">
                   {recentEvents.map((entry) => (
@@ -300,6 +306,10 @@ export default function DashboardOverview() {
               {syslogsLoading ? (
                 <div className="animate-pulse space-y-2">
                   {[1, 2, 3].map((i) => <div key={i} className="h-16 bg-slate-100 rounded" />)}
+                </div>
+              ) : syslogsError ? (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-center">
+                  <p className="text-red-700 text-sm">Failed to load syslog messages</p>
                 </div>
               ) : recentSyslogs && recentSyslogs.length > 0 ? (
                 <div className="space-y-2 max-h-96 overflow-y-auto light-scroll">

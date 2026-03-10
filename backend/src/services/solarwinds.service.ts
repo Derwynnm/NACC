@@ -37,6 +37,31 @@ class SolarWindsService {
   }
 
   /**
+   * Validate an IP address before embedding in SWQL.
+   * SWIS does not support parameterized queries, so we must sanitize inputs.
+   */
+  private static validateIp(ip: string): string {
+    const ipv4 = /^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$/;
+    const ipv6 = /^[0-9a-fA-F:]{2,39}$/;
+    if (!ipv4.test(ip) && !ipv6.test(ip)) {
+      throw new Error(`Invalid IP address format`);
+    }
+    return ip;
+  }
+
+  /**
+   * Validate a datetime string before embedding in SWQL.
+   * Accepts ISO 8601 and SolarWinds local-time format (no timezone suffix).
+   */
+  private static validateDateTime(dt: string): string {
+    const valid = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?Z?)?$/.test(dt);
+    if (!valid) {
+      throw new Error(`Invalid datetime format`);
+    }
+    return dt;
+  }
+
+  /**
    * Execute a SWQL query against the SWIS REST API
    */
   async query<T>(swql: string): Promise<T[]> {
@@ -51,8 +76,9 @@ class SolarWindsService {
    * Get a SolarWinds node by IP address
    */
   async getNodeByIp(ip: string): Promise<SWNode | null> {
+    const safeIp = SolarWindsService.validateIp(ip);
     const results = await this.query<SWNode>(
-      `SELECT NodeID, Caption, IPAddress, Status, StatusDescription, MachineType, Vendor, CPULoad, PercentMemoryUsed, PercentLoss, AvgResponseTime FROM Orion.Nodes WHERE IPAddress = '${ip}'`
+      `SELECT NodeID, Caption, IPAddress, Status, StatusDescription, MachineType, Vendor, CPULoad, PercentMemoryUsed, PercentLoss, AvgResponseTime FROM Orion.Nodes WHERE IPAddress = '${safeIp}'`
     );
     return results[0] || null;
   }
@@ -83,13 +109,14 @@ class SolarWindsService {
    * Get events for a device by IP address
    */
   async getDeviceEvents(ip: string, startTime?: string, endTime?: string, limit: number = 50): Promise<SWEvent[]> {
-    let swql = `SELECT TOP ${limit} e.EventID, e.EventTime, e.Message, e.EventType, e.NetworkNode, e.NetObjectType, e.NetObjectID FROM Orion.Events e INNER JOIN Orion.Nodes n ON e.NetworkNode = n.NodeID WHERE n.IPAddress = '${ip}'`;
+    const safeIp = SolarWindsService.validateIp(ip);
+    let swql = `SELECT TOP ${limit} e.EventID, e.EventTime, e.Message, e.EventType, e.NetworkNode, e.NetObjectType, e.NetObjectID FROM Orion.Events e INNER JOIN Orion.Nodes n ON e.NetworkNode = n.NodeID WHERE n.IPAddress = '${safeIp}'`;
 
     if (startTime) {
-      swql += ` AND e.EventTime >= '${startTime}'`;
+      swql += ` AND e.EventTime >= '${SolarWindsService.validateDateTime(startTime)}'`;
     }
     if (endTime) {
-      swql += ` AND e.EventTime <= '${endTime}'`;
+      swql += ` AND e.EventTime <= '${SolarWindsService.validateDateTime(endTime)}'`;
     }
 
     swql += ' ORDER BY e.EventTime DESC';
@@ -101,7 +128,8 @@ class SolarWindsService {
    * Get active alerts for a device by IP address
    */
   async getDeviceAlerts(ip: string): Promise<SWActiveAlert[]> {
-    const swql = `SELECT TOP 50 aa.AlertActiveID, ao.AlertObjectID, aa.AlertName, ao.Severity, aa.TriggeredDateTime, aa.TriggeredMessage, ao.RelatedNodeCaption, ao.RelatedNodeID FROM Orion.AlertActive aa INNER JOIN Orion.AlertObjects ao ON aa.AlertObjectID = ao.AlertObjectID INNER JOIN Orion.Nodes n ON ao.RelatedNodeID = n.NodeID WHERE n.IPAddress = '${ip}' ORDER BY aa.TriggeredDateTime DESC`;
+    const safeIp = SolarWindsService.validateIp(ip);
+    const swql = `SELECT TOP 50 aa.AlertActiveID, ao.AlertObjectID, aa.AlertName, ao.Severity, aa.TriggeredDateTime, aa.TriggeredMessage, ao.RelatedNodeCaption, ao.RelatedNodeID FROM Orion.AlertActive aa INNER JOIN Orion.AlertObjects ao ON aa.AlertObjectID = ao.AlertObjectID INNER JOIN Orion.Nodes n ON ao.RelatedNodeID = n.NodeID WHERE n.IPAddress = '${safeIp}' ORDER BY aa.TriggeredDateTime DESC`;
 
     return this.query<SWActiveAlert>(swql);
   }
@@ -110,13 +138,14 @@ class SolarWindsService {
    * Get alert history for a device by IP address
    */
   async getAlertHistory(ip: string, startTime?: string, endTime?: string, limit: number = 50): Promise<SWAlertHistory[]> {
-    let swql = `SELECT TOP ${limit} ah.AlertHistoryID, ao.AlertObjectID, ah.AlertName, ah.EventType, ah.Message, ah.TimeStamp, ao.RelatedNodeCaption, ao.RelatedNodeID FROM Orion.AlertHistory ah INNER JOIN Orion.AlertObjects ao ON ah.AlertObjectID = ao.AlertObjectID INNER JOIN Orion.Nodes n ON ao.RelatedNodeID = n.NodeID WHERE n.IPAddress = '${ip}'`;
+    const safeIp = SolarWindsService.validateIp(ip);
+    let swql = `SELECT TOP ${limit} ah.AlertHistoryID, ao.AlertObjectID, ah.AlertName, ah.EventType, ah.Message, ah.TimeStamp, ao.RelatedNodeCaption, ao.RelatedNodeID FROM Orion.AlertHistory ah INNER JOIN Orion.AlertObjects ao ON ah.AlertObjectID = ao.AlertObjectID INNER JOIN Orion.Nodes n ON ao.RelatedNodeID = n.NodeID WHERE n.IPAddress = '${safeIp}'`;
 
     if (startTime) {
-      swql += ` AND ah.TimeStamp >= '${startTime}'`;
+      swql += ` AND ah.TimeStamp >= '${SolarWindsService.validateDateTime(startTime)}'`;
     }
     if (endTime) {
-      swql += ` AND ah.TimeStamp <= '${endTime}'`;
+      swql += ` AND ah.TimeStamp <= '${SolarWindsService.validateDateTime(endTime)}'`;
     }
 
     swql += ' ORDER BY ah.TimeStamp DESC';
@@ -299,9 +328,12 @@ class SolarWindsService {
     return ` AND s.${cols.severity} <= 4`;
   }
 
-  /** Filter syslog messages that are high-volume noise and not actionable */
-  private filterSyslogNoise(message: string): boolean {
-    return !message.includes('LINK-3-UPDOWN');
+  /**
+   * SWQL clause to suppress high-volume noise messages.
+   * Uses NOT (...LIKE...) instead of NOT LIKE for broader SWQL compatibility.
+   */
+  private noiseFilterSwql(messageCol: string): string {
+    return ` AND NOT (s.${messageCol} LIKE '%LINK-3-UPDOWN%')`;
   }
 
   /**
@@ -332,20 +364,22 @@ class SolarWindsService {
 
     const { selectParts, cols } = parts;
 
-    let swql = `SELECT TOP ${limit} ${selectParts.join(', ')} FROM ${entity} s INNER JOIN Orion.Nodes n ON s.${cols.nodeId} = n.NodeID WHERE n.IPAddress = '${ip}'`;
+    const safeIp = SolarWindsService.validateIp(ip);
+    let swql = `SELECT TOP ${limit} ${selectParts.join(', ')} FROM ${entity} s INNER JOIN Orion.Nodes n ON s.${cols.nodeId} = n.NodeID WHERE n.IPAddress = '${safeIp}'`;
     swql += this.addSeverityFilter(cols);
+    swql += this.noiseFilterSwql(cols.message);
 
     if (startTime) {
-      swql += ` AND s.${cols.dateTime} >= '${startTime}'`;
+      swql += ` AND s.${cols.dateTime} >= '${SolarWindsService.validateDateTime(startTime)}'`;
     }
     if (endTime) {
-      swql += ` AND s.${cols.dateTime} <= '${endTime}'`;
+      swql += ` AND s.${cols.dateTime} <= '${SolarWindsService.validateDateTime(endTime)}'`;
     }
 
     swql += ` ORDER BY s.${cols.dateTime} DESC`;
 
     const rows = await this.query<any>(swql);
-    return rows.map(r => this.mapSyslogRow(r)).filter(s => this.filterSyslogNoise(s.Message));
+    return rows.map(r => this.mapSyslogRow(r));
   }
 
   /**
@@ -365,12 +399,13 @@ class SolarWindsService {
 
     const conditions: string[] = [];
     conditions.push(this.addSeverityFilter(cols).replace(' AND ', ''));
+    conditions.push(this.noiseFilterSwql(cols.message).replace(' AND ', ''));
 
     if (startTime) {
-      conditions.push(`s.${cols.dateTime} >= '${startTime}'`);
+      conditions.push(`s.${cols.dateTime} >= '${SolarWindsService.validateDateTime(startTime)}'`);
     }
     if (inventoryIps && inventoryIps.length > 0) {
-      const ipList = inventoryIps.map(ip => `'${ip}'`).join(',');
+      const ipList = inventoryIps.map(ip => `'${SolarWindsService.validateIp(ip)}'`).join(',');
       conditions.push(`n.IPAddress IN (${ipList})`);
     }
 
@@ -385,7 +420,6 @@ class SolarWindsService {
     const rows = await this.query<any>(swql);
 
     return rows
-      .filter(r => this.filterSyslogNoise(r.Message || ''))
       .map(r => ({
         id: `syslog-${r.SyslogID || r.LogEntryID || 0}`,
         type: 'syslog' as const,
@@ -522,10 +556,11 @@ class SolarWindsService {
       // Convert UTC ISO string to local time for SWQL (SolarWinds stores local time)
       const d = new Date(startTime);
       const localStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+      // localStr is constructed from a Date object, so no injection risk
       conditions.push(`e.EventTime >= '${localStr}'`);
     }
     if (inventoryIps && inventoryIps.length > 0) {
-      const ipList = inventoryIps.map(ip => `'${ip}'`).join(',');
+      const ipList = inventoryIps.map(ip => `'${SolarWindsService.validateIp(ip)}'`).join(',');
       conditions.push(`n.IPAddress IN (${ipList})`);
     }
 

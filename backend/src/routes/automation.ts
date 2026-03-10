@@ -334,7 +334,7 @@ router.post('/backup-all', async (req: Request, res: Response) => {
       .map(d => ({
         ip: (d.primary_ip4?.address || d.primary_ip?.address || '').split('/')[0],
         name: d.name,
-        facility_id: siteIdToFacility.get(d.site.id) || d.site.slug || 'unknown',
+        facility_id: d.site ? (siteIdToFacility.get(d.site.id) || d.site.slug || 'unknown') : 'unknown',
       }));
 
     if (deviceList.length === 0) {
@@ -374,6 +374,12 @@ router.post('/backup-all', async (req: Request, res: Response) => {
       } else {
         console.log(`[Automation] backup-all job ${jobId} completed`);
       }
+      unlink(tmpFile).catch(() => {}); // cleanup temp file
+    }).catch((err: Error) => {
+      job.status = 'failed';
+      job.error = err?.message || 'backup_all process error';
+      job.completedAt = new Date();
+      console.error(`[Automation] backup-all job ${jobId} process error:`, err);
       unlink(tmpFile).catch(() => {}); // cleanup temp file
     });
   } catch (error) {
@@ -484,7 +490,7 @@ router.post('/execute', async (req: Request, res: Response) => {
       });
     } else {
       console.error(`[Automation] Job ${currentJobId} failed: ${result.stderr}`);
-      res.json({
+      res.status(500).json({
         success: false,
         error: result.stderr || 'Ansible playbook execution failed',
         data: {

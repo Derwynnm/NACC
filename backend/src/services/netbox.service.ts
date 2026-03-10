@@ -189,7 +189,7 @@ class NetBoxService {
 
     // Count devices per site using the siteId lookup
     const deviceCounts = devices.reduce((acc, device) => {
-      const facilityId = siteIdToFacility.get(device.site.id) || '';
+      const facilityId = device.site ? (siteIdToFacility.get(device.site.id) || '') : '';
       if (facilityId) {
         acc[facilityId] = (acc[facilityId] || 0) + 1;
       }
@@ -225,7 +225,9 @@ class NetBoxService {
     }
 
     return devices.map(device => {
-      const facilityId = siteIdToFacility.get(device.site.id) || device.site.slug?.toUpperCase() || '';
+      const facilityId = device.site
+        ? (siteIdToFacility.get(device.site.id) || device.site.slug?.toUpperCase() || '')
+        : '';
 
       return {
         id: device.id,
@@ -234,8 +236,8 @@ class NetBoxService {
         deviceType: device.device_type?.model || 'Unknown',
         role: device.role?.name || 'Unknown',
         facilityId,
-        siteName: device.site.name,
-        status: this.mapNetBoxStatus(device.status.value),
+        siteName: device.site?.name || 'Unknown',
+        status: this.mapNetBoxStatus(device.status?.value || 'unknown'),
       };
     });
   }
