@@ -62,6 +62,17 @@ class SolarWindsService {
   }
 
   /**
+   * Convert a UTC ISO string to a local-time string for SWQL.
+   * SolarWinds stores event/syslog datetimes in local server time, not UTC.
+   * Embedding an ISO UTC string (with Z) causes time-filter mismatches.
+   */
+  private static isoToLocalSwqlTime(isoUtc: string): string {
+    const d = new Date(isoUtc);
+    if (isNaN(d.getTime())) throw new Error('Invalid datetime format');
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  }
+
+  /**
    * Execute a SWQL query against the SWIS REST API
    */
   async query<T>(swql: string): Promise<T[]> {
@@ -370,10 +381,10 @@ class SolarWindsService {
     swql += this.noiseFilterSwql(cols.message);
 
     if (startTime) {
-      swql += ` AND s.${cols.dateTime} >= '${SolarWindsService.validateDateTime(startTime)}'`;
+      swql += ` AND s.${cols.dateTime} >= '${SolarWindsService.isoToLocalSwqlTime(startTime)}'`;
     }
     if (endTime) {
-      swql += ` AND s.${cols.dateTime} <= '${SolarWindsService.validateDateTime(endTime)}'`;
+      swql += ` AND s.${cols.dateTime} <= '${SolarWindsService.isoToLocalSwqlTime(endTime)}'`;
     }
 
     swql += ` ORDER BY s.${cols.dateTime} DESC`;
@@ -402,7 +413,7 @@ class SolarWindsService {
     conditions.push(this.noiseFilterSwql(cols.message).replace(' AND ', ''));
 
     if (startTime) {
-      conditions.push(`s.${cols.dateTime} >= '${SolarWindsService.validateDateTime(startTime)}'`);
+      conditions.push(`s.${cols.dateTime} >= '${SolarWindsService.isoToLocalSwqlTime(startTime)}'`);
     }
     if (inventoryIps && inventoryIps.length > 0) {
       const ipList = inventoryIps.map(ip => `'${SolarWindsService.validateIp(ip)}'`).join(',');

@@ -10,6 +10,25 @@ import type { SWDeviceHealth } from '../types';
 const router = Router();
 
 /**
+ * Log an error without dumping Axios socket internals (_timeout, Symbol(kCapture), etc.).
+ * Extracts the relevant message/status from Axios errors.
+ */
+function logError(prefix: string, error: unknown): void {
+  if (error instanceof Error) {
+    const axiosErr = error as any;
+    if (axiosErr.isAxiosError) {
+      const status = axiosErr.response?.status;
+      const msg = axiosErr.response?.data?.Message || axiosErr.message;
+      console.error(`${prefix}: ${msg}${status ? ` (HTTP ${status})` : ''}`);
+    } else {
+      console.error(`${prefix}: ${error.message}`);
+    }
+  } else {
+    console.error(`${prefix}:`, String(error));
+  }
+}
+
+/**
  * GET /api/solarwinds/health/bulk
  * Get health for all SolarWinds nodes in one query
  */
@@ -18,7 +37,7 @@ router.get('/health/bulk', async (_req: Request, res: Response) => {
     const healthData = await solarwindsService.getBulkHealth();
     res.json({ success: true, data: healthData });
   } catch (error) {
-    console.error('Failed to get bulk health:', error);
+    logError('Failed to get bulk health', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch bulk health from SolarWinds',
@@ -49,7 +68,7 @@ router.get('/events/recent', async (req: Request, res: Response) => {
     const cleaned = events.map(({ ipAddress, ...rest }) => rest);
     res.json({ success: true, data: cleaned });
   } catch (error) {
-    console.error('Failed to get recent events:', error);
+    logError('Failed to get recent events', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch recent events from SolarWinds',
@@ -97,7 +116,7 @@ router.get('/sites/:facilityId/events', async (req: Request, res: Response) => {
 
     res.json({ success: true, data: merged.slice(0, maxLimit) });
   } catch (error) {
-    console.error('Failed to get site events:', error);
+    logError('Failed to get site events', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch site events from SolarWinds',
@@ -124,7 +143,7 @@ router.get('/devices/:ip/health', async (req: Request, res: Response) => {
 
     res.json({ success: true, data: health });
   } catch (error) {
-    console.error('Failed to get device health:', error);
+    logError('Failed to get device health', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch device health from SolarWinds',
@@ -150,7 +169,7 @@ router.get('/devices/:ip/events', async (req: Request, res: Response) => {
 
     res.json({ success: true, data: events });
   } catch (error) {
-    console.error('Failed to get device events:', error);
+    logError('Failed to get device events', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch device events from SolarWinds',
@@ -169,7 +188,7 @@ router.get('/devices/:ip/alerts', async (req: Request, res: Response) => {
 
     res.json({ success: true, data: alerts });
   } catch (error) {
-    console.error('Failed to get device alerts:', error);
+    logError('Failed to get device alerts', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch device alerts from SolarWinds',
@@ -195,7 +214,7 @@ router.get('/devices/:ip/alerts/history', async (req: Request, res: Response) =>
 
     res.json({ success: true, data: history });
   } catch (error) {
-    console.error('Failed to get alert history:', error);
+    logError('Failed to get alert history', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch alert history from SolarWinds',
@@ -260,7 +279,7 @@ router.get('/sites/:facilityId/syslogs', async (req: Request, res: Response) => 
     merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
     res.json({ success: true, data: merged.slice(0, maxLimit) });
   } catch (error) {
-    console.error('Failed to get site syslogs:', error);
+    logError('Failed to get site syslogs', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch site syslogs from SolarWinds',
@@ -277,7 +296,7 @@ router.get('/syslog/discover', async (_req: Request, res: Response) => {
     const entity = await solarwindsService.discoverSyslogEntity();
     res.json({ success: true, data: { syslogEntity: entity || null, available: !!entity } });
   } catch (error) {
-    console.error('Syslog discovery failed:', error);
+    logError('Syslog discovery failed', error);
     res.status(500).json({ success: false, error: 'Syslog discovery failed' });
   }
 });
@@ -305,7 +324,7 @@ router.get('/syslogs/recent', async (req: Request, res: Response) => {
     const cleaned = syslogs.map(({ ipAddress, ...rest }) => rest);
     res.json({ success: true, data: cleaned });
   } catch (error) {
-    console.error('Failed to get recent syslogs:', error);
+    logError('Failed to get recent syslogs', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch recent syslogs from SolarWinds',
@@ -352,7 +371,7 @@ router.get('/devices/:ip/syslogs', async (req: Request, res: Response) => {
 
     res.json({ success: true, data: entries });
   } catch (error) {
-    console.error('Failed to get device syslogs:', error);
+    logError('Failed to get device syslogs', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch device syslogs from SolarWinds',
@@ -378,7 +397,7 @@ router.get('/devices/:ip/logs', async (req: Request, res: Response) => {
 
     res.json({ success: true, data: logs });
   } catch (error) {
-    console.error('Failed to get device logs:', error);
+    logError('Failed to get device logs', error);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch device logs from SolarWinds',
