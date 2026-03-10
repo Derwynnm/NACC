@@ -52,7 +52,8 @@ router.get('/health/bulk', async (_req: Request, res: Response) => {
 router.get('/events/recent', async (req: Request, res: Response) => {
   try {
     const { limit, startTime } = req.query;
-    const maxLimit = limit ? parseInt(limit as string, 10) : 50;
+    // Cap at 50 — same rationale as /syslogs/recent
+    const maxLimit = Math.min(limit ? parseInt(limit as string, 10) : 25, 50);
 
     // Fetch inventory IPs first, then query SolarWinds filtered to those IPs
     const devices = await netboxService.getDeviceNodes().catch(() => []);
@@ -308,7 +309,10 @@ router.get('/syslog/discover', async (_req: Request, res: Response) => {
 router.get('/syslogs/recent', async (req: Request, res: Response) => {
   try {
     const { limit, startTime } = req.query;
-    const maxLimit = limit ? parseInt(limit as string, 10) : 50;
+    // Cap at 50 — the dashboard panel is scrollable and 50 Warning+ syslogs is
+    // more than enough. Requesting 100+ from SolarWinds significantly increases
+    // query time on large syslog tables.
+    const maxLimit = Math.min(limit ? parseInt(limit as string, 10) : 25, 50);
 
     // Fetch inventory IPs to filter to managed devices only
     const devices = await netboxService.getDeviceNodes().catch(() => []);

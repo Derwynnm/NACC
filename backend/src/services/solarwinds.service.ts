@@ -28,7 +28,7 @@ class SolarWindsService {
       httpsAgent: new https.Agent({
         rejectUnauthorized: config.solarwinds.verifySsl,
       }),
-      timeout: 30000,
+      timeout: 60000,
       headers: {
         Authorization: `Basic ${credentials}`,
         'Content-Type': 'application/json',
@@ -396,8 +396,15 @@ class SolarWindsService {
   /**
    * Get recent syslog messages across all devices (or filtered to inventory IPs).
    * Only returns Warning/Error/Critical severity.
+   *
+   * Performance notes:
+   * - Always enforces a time window (defaults to 24h) to prevent full-table scans on
+   *   large SolarWinds syslog tables that can hold millions of rows.
+   * - Avoids embedding large IP IN() clauses in SWQL — a list of 50-200 IPs can cause
+   *   query plan degradation on SolarWinds. Inventory IP filtering is done in JavaScript
+   *   after fetching a wider result set from SWQL.
    */
-  async getRecentSyslogs(limit: number = 50, startTime?: string, inventoryIps?: string[]): Promise<(SWLogEntry & { ipAddress: string })[]> {
+  async getRecentSyslogs(limit: number = 25, startTime?: string, inventoryIps?: string[]): Promise<(SWLogEntry & { ipAddress: string })[]> {
     const entity = await this.discoverSyslogEntity();
     if (!entity) return [];
     const parts = this.buildSyslogSelect();
@@ -409,28 +416,37 @@ class SolarWindsService {
     const fullSelect = [...selectParts, 'n.IPAddress', 'n.Caption'];
 
     const conditions: string[] = [];
-    conditions.push(this.addSeverityFilter(cols).replace(' AND ', ''));
-    conditions.push(this.noiseFilterSwql(cols.message).replace(' AND ', ''));
+    const sevFilter = this.addSeverityFilter(cols).replace(/^ AND /, '');
+    if (sevFilter) conditions.push(sevFilter);
+    const noiseFilter = this.noiseFilterSwql(cols.message).replace(/^ AND /, '');
+    if (noiseFilter) conditions.push(noiseFilter);
 
-    if (startTime) {
-      conditions.push(`s.${cols.dateTime} >= '${SolarWindsService.isoToLocalSwqlTime(startTime)}'`);
-    }
-    if (inventoryIps && inventoryIps.length > 0) {
-      const ipList = inventoryIps.map(ip => `'${SolarWindsService.validateIp(ip)}'`).join(',');
-      conditions.push(`n.IPAddress IN (${ipList})`);
-    }
+    // Always enforce a time window — default to 24h ago when not provided.
+    // Without this, SolarWinds must scan the entire syslog table which causes timeouts.
+    const effectiveStart = startTime ?? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    conditions.push(`s.${cols.dateTime} >= '${SolarWindsService.isoToLocalSwqlTime(effectiveStart)}'`);
 
-    // Filter out empty conditions
-    const validConditions = conditions.filter(c => c.trim());
-    const whereClause = validConditions.length > 0
-      ? `WHERE ${validConditions.join(' AND ')}`
+    // NOTE: inventoryIps are NOT embedded in SWQL. Large IN clauses (50-200+ IPs)
+    // can cause SolarWinds query plan issues. Instead, fetch a wider set from SWQL
+    // and filter to inventory devices in JavaScript below.
+    const whereClause = conditions.length > 0
+      ? `WHERE ${conditions.join(' AND ')}`
       : '';
 
-    const swql = `SELECT TOP ${limit} ${fullSelect.join(', ')} FROM ${entity} s INNER JOIN Orion.Nodes n ON s.${cols.nodeId} = n.NodeID ${whereClause} ORDER BY s.${cols.dateTime} DESC`;
+    // Fetch extra rows to have enough after JavaScript IP filtering
+    const fetchLimit = Math.min(limit * 4, 200);
+    const swql = `SELECT TOP ${fetchLimit} ${fullSelect.join(', ')} FROM ${entity} s INNER JOIN Orion.Nodes n ON s.${cols.nodeId} = n.NodeID ${whereClause} ORDER BY s.${cols.dateTime} DESC`;
 
     const rows = await this.query<any>(swql);
 
+    // Build a Set of inventory IPs for O(1) lookup per row
+    const inventorySet = inventoryIps && inventoryIps.length > 0
+      ? new Set(inventoryIps)
+      : null; // null = no filter, include all nodes
+
     return rows
+      .filter(r => !inventorySet || inventorySet.has(r.IPAddress))
+      .slice(0, limit)
       .map(r => ({
         id: `syslog-${r.SyslogID || r.LogEntryID || 0}`,
         type: 'syslog' as const,
@@ -557,41 +573,47 @@ class SolarWindsService {
   }
 
   /**
-   * Get recent events filtered to specific IPs (inventory devices)
-   * Uses SWQL IN clause so SolarWinds only returns relevant events
+   * Get recent events filtered to inventory devices.
+   *
+   * Performance notes:
+   * - Always enforces a time window (defaults to 24h) to prevent full-table scans.
+   * - Avoids large IP IN() clauses in SWQL; inventory filtering is done in JavaScript.
    */
-  async getRecentEvents(limit: number = 50, startTime?: string, inventoryIps?: string[]): Promise<(SWLogEntry & { ipAddress: string })[]> {
+  async getRecentEvents(limit: number = 25, startTime?: string, inventoryIps?: string[]): Promise<(SWLogEntry & { ipAddress: string })[]> {
     const conditions: string[] = [];
 
-    if (startTime) {
-      // Convert UTC ISO string to local time for SWQL (SolarWinds stores local time)
-      const d = new Date(startTime);
-      const localStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-      // localStr is constructed from a Date object, so no injection risk
-      conditions.push(`e.EventTime >= '${localStr}'`);
-    }
-    if (inventoryIps && inventoryIps.length > 0) {
-      const ipList = inventoryIps.map(ip => `'${SolarWindsService.validateIp(ip)}'`).join(',');
-      conditions.push(`n.IPAddress IN (${ipList})`);
-    }
+    // Always enforce a time window — default to 24h ago when not provided
+    const effectiveStart = startTime ?? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    conditions.push(`e.EventTime >= '${SolarWindsService.isoToLocalSwqlTime(effectiveStart)}'`);
 
-    const whereClause = conditions.length > 0
-      ? `WHERE ${conditions.join(' AND ')}`
-      : '';
+    // NOTE: inventoryIps are NOT embedded as an IN clause in SWQL.
+    // Large IN clauses can degrade SolarWinds query performance.
+    // Fetch a wider set and filter to inventory IPs in JavaScript below.
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
+    // Fetch extra rows to have enough after JavaScript IP filtering
+    const fetchLimit = Math.min(limit * 4, 200);
     const results = await this.query<SWEvent & { IPAddress: string; Caption: string }>(
-      `SELECT TOP ${limit} e.EventID, e.EventTime, e.Message, e.EventType, e.NetworkNode, e.NetObjectType, e.NetObjectID, n.IPAddress, n.Caption FROM Orion.Events e INNER JOIN Orion.Nodes n ON e.NetworkNode = n.NodeID ${whereClause} ORDER BY e.EventTime DESC`
+      `SELECT TOP ${fetchLimit} e.EventID, e.EventTime, e.Message, e.EventType, e.NetworkNode, e.NetObjectType, e.NetObjectID, n.IPAddress, n.Caption FROM Orion.Events e INNER JOIN Orion.Nodes n ON e.NetworkNode = n.NodeID ${whereClause} ORDER BY e.EventTime DESC`
     );
 
-    return results.map(e => ({
-      id: `event-${e.EventID}`,
-      type: 'event' as const,
-      timestamp: e.EventTime,
-      message: e.Message || `Event type ${e.EventType}`,
-      severity: 'info' as const,
-      source: `${e.Caption} (${e.IPAddress})`,
-      ipAddress: e.IPAddress,
-    }));
+    // Build a Set of inventory IPs for O(1) lookup per row
+    const inventorySet = inventoryIps && inventoryIps.length > 0
+      ? new Set(inventoryIps)
+      : null;
+
+    return results
+      .filter(e => !inventorySet || inventorySet.has(e.IPAddress))
+      .slice(0, limit)
+      .map(e => ({
+        id: `event-${e.EventID}`,
+        type: 'event' as const,
+        timestamp: e.EventTime,
+        message: e.Message || `Event type ${e.EventType}`,
+        severity: 'info' as const,
+        source: `${e.Caption} (${e.IPAddress})`,
+        ipAddress: e.IPAddress,
+      }));
   }
 
   /**
