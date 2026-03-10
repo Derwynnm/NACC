@@ -340,14 +340,6 @@ class SolarWindsService {
   }
 
   /**
-   * SWQL clause to suppress high-volume noise messages.
-   * Uses NOT (...LIKE...) instead of NOT LIKE for broader SWQL compatibility.
-   */
-  private noiseFilterSwql(messageCol: string): string {
-    return ` AND NOT (s.${messageCol} LIKE '%LINK-3-UPDOWN%')`;
-  }
-
-  /**
    * Map raw row to SWSyslog format with defaults for missing columns
    */
   private mapSyslogRow(r: any): SWSyslog {
@@ -375,10 +367,11 @@ class SolarWindsService {
 
     const { selectParts, cols } = parts;
 
+    // Over-fetch to compensate for JS-level noise filtering below
+    const fetchLimit = limit * 3;
     const safeIp = SolarWindsService.validateIp(ip);
-    let swql = `SELECT TOP ${limit} ${selectParts.join(', ')} FROM ${entity} s INNER JOIN Orion.Nodes n ON s.${cols.nodeId} = n.NodeID WHERE n.IPAddress = '${safeIp}'`;
+    let swql = `SELECT TOP ${fetchLimit} ${selectParts.join(', ')} FROM ${entity} s INNER JOIN Orion.Nodes n ON s.${cols.nodeId} = n.NodeID WHERE n.IPAddress = '${safeIp}'`;
     swql += this.addSeverityFilter(cols);
-    swql += this.noiseFilterSwql(cols.message);
 
     if (startTime) {
       swql += ` AND s.${cols.dateTime} >= '${SolarWindsService.isoToLocalSwqlTime(startTime)}'`;
@@ -390,7 +383,10 @@ class SolarWindsService {
     swql += ` ORDER BY s.${cols.dateTime} DESC`;
 
     const rows = await this.query<any>(swql);
-    return rows.map(r => this.mapSyslogRow(r));
+    return rows
+      .map(r => this.mapSyslogRow(r))
+      .filter(s => !s.Message.includes('LINK-3-UPDOWN'))
+      .slice(0, limit);
   }
 
   /**
@@ -418,8 +414,6 @@ class SolarWindsService {
     const conditions: string[] = [];
     const sevFilter = this.addSeverityFilter(cols).replace(/^ AND /, '');
     if (sevFilter) conditions.push(sevFilter);
-    const noiseFilter = this.noiseFilterSwql(cols.message).replace(/^ AND /, '');
-    if (noiseFilter) conditions.push(noiseFilter);
 
     // Always enforce a time window — default to 24h ago when not provided.
     // Without this, SolarWinds must scan the entire syslog table which causes timeouts.
@@ -446,6 +440,7 @@ class SolarWindsService {
 
     return rows
       .filter(r => !inventorySet || inventorySet.has(r.IPAddress))
+      .filter(r => !r.Message?.includes('LINK-3-UPDOWN'))
       .slice(0, limit)
       .map(r => ({
         id: `syslog-${r.SyslogID || r.LogEntryID || 0}`,
