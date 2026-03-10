@@ -289,17 +289,19 @@ class SolarWindsService {
    * Handles both string-based severity (OLM: 'Error', 'Warning', etc.)
    * and numeric severity (RFC 5424: 0=Emergency ... 4=Warning).
    */
-  private addSeverityFilter(cols: { severity: string | null; message: string }): string {
-    // Suppress high-volume link flap noise — these flood the syslog view
-    const noiseFilter = ` AND s.${cols.message} NOT LIKE '%LINK-3-UPDOWN%'`;
-
-    if (!cols.severity) return noiseFilter;
+  private addSeverityFilter(cols: { severity: string | null }): string {
+    if (!cols.severity) return '';
 
     if (this.syslogSeverityType === 'string') {
-      return ` AND s.${cols.severity} IN ('Emergency', 'Alert', 'Critical', 'Error', 'Warning')${noiseFilter}`;
+      return ` AND s.${cols.severity} IN ('Emergency', 'Alert', 'Critical', 'Error', 'Warning')`;
     }
     // Numeric: RFC 5424 severity 0-4
-    return ` AND s.${cols.severity} <= 4${noiseFilter}`;
+    return ` AND s.${cols.severity} <= 4`;
+  }
+
+  /** Filter syslog messages that are high-volume noise and not actionable */
+  private filterSyslogNoise(message: string): boolean {
+    return !message.includes('LINK-3-UPDOWN');
   }
 
   /**
@@ -343,7 +345,7 @@ class SolarWindsService {
     swql += ` ORDER BY s.${cols.dateTime} DESC`;
 
     const rows = await this.query<any>(swql);
-    return rows.map(r => this.mapSyslogRow(r));
+    return rows.map(r => this.mapSyslogRow(r)).filter(s => this.filterSyslogNoise(s.Message));
   }
 
   /**
@@ -382,15 +384,17 @@ class SolarWindsService {
 
     const rows = await this.query<any>(swql);
 
-    return rows.map(r => ({
-      id: `syslog-${r.SyslogID || r.LogEntryID || 0}`,
-      type: 'syslog' as const,
-      timestamp: r.DateTime,
-      message: r.Message || '',
-      severity: this.mapSyslogSeverity(r.Severity ?? 6),
-      source: `${r.Caption || ''} (${r.IPAddress || ''})`,
-      ipAddress: r.IPAddress || '',
-    }));
+    return rows
+      .filter(r => this.filterSyslogNoise(r.Message || ''))
+      .map(r => ({
+        id: `syslog-${r.SyslogID || r.LogEntryID || 0}`,
+        type: 'syslog' as const,
+        timestamp: r.DateTime,
+        message: r.Message || '',
+        severity: this.mapSyslogSeverity(r.Severity ?? 6),
+        source: `${r.Caption || ''} (${r.IPAddress || ''})`,
+        ipAddress: r.IPAddress || '',
+      }));
   }
 
   /**
