@@ -8,6 +8,8 @@ import { writeFile, unlink } from 'fs/promises';
 import { netboxService } from '../services/netbox.service';
 import { ansibleService } from '../services/ansible.service';
 import { pythonService } from '../services/python.service';
+import { giteaService } from '../services/gitea.service';
+import { config } from '../config/env';
 
 const router = Router();
 
@@ -634,6 +636,316 @@ router.get('/playbooks', async (_req: Request, res: Response) => {
       backend: PYTHON_COMMANDS.includes(name) ? 'python' : 'ansible',
     })),
   });
+});
+
+/**
+ * GET /api/automation/interfaces/:deviceId
+ * Run show interfaces status on a device and return a structured interface list.
+ * Result is derived from show_interfaces.py output (which includes show interfaces status).
+ * Cached for 5 minutes per device in interfaceCache to avoid repeated SSH connections.
+ */
+const interfaceCache = new Map<string, { data: object[]; expiresAt: number }>();
+
+function parseShowInterfacesStatus(output: string): object[] {
+  const interfaces: object[] = [];
+  const lines = output.split('\n');
+  // Find the "show interfaces status" section header and parse subsequent data lines
+  let inStatusSection = false;
+  for (const line of lines) {
+    if (/show interfaces status/i.test(line)) { inStatusSection = true; continue; }
+    if (!inStatusSection) continue;
+    // Header line — skip
+    if (/^\s*Port\s+Name/i.test(line)) continue;
+    // Blank or separator line ends the section
+    if (!line.trim() || line.startsWith('#') || /^[A-Z][\w-]+#/.test(line)) {
+      if (interfaces.length > 0) break;
+      continue;
+    }
+    // Parse: Port Name(optional) Status Vlan Duplex Speed Type
+    // Cisco output uses fixed-ish columns; split by 2+ spaces for robustness
+    const parts = line.trim().split(/\s{2,}/);
+    if (parts.length < 3) continue;
+    const shortName = parts[0];
+    if (!/^[A-Za-z]/.test(shortName)) continue; // skip non-port lines
+
+    // Expand abbreviated port name to full name
+    const fullName = shortName
+      .replace(/^Gi(\d)/, 'GigabitEthernet$1')
+      .replace(/^Te(\d)/, 'TenGigabitEthernet$1')
+      .replace(/^Fa(\d)/, 'FastEthernet$1')
+      .replace(/^Po(\d)/, 'Port-channel$1')
+      .replace(/^Vl(\d)/, 'Vlan$1')
+      .replace(/^Tw(\d)/, 'TwoGigabitEthernet$1')
+      .replace(/^Hu(\d)/, 'HundredGigE$1')
+      .replace(/^Fo(\d)/, 'FortyGigabitEthernet$1');
+
+    // Stack member = first digit in port number (Gi1/0/1 → 1, Gi2/0/1 → 2)
+    const stackMatch = shortName.match(/[A-Za-z]+(\d+)\//);
+    const switchNum = stackMatch ? parseInt(stackMatch[1], 10) : 1;
+
+    // Determine offset: if description is present, parts shift
+    // parts[1] could be name/description or status
+    let description = '';
+    let statusIdx = 1;
+    if (parts.length >= 5 && !/^(connected|notconnect|disabled|err-disabled|sfpAbsent|faulty)$/i.test(parts[1])) {
+      description = parts[1];
+      statusIdx = 2;
+    }
+    const status   = (parts[statusIdx]   ?? '').toLowerCase().replace('-', '_');
+    const vlan     = parts[statusIdx + 1] ?? '';
+    const speed    = parts[statusIdx + 3] ?? parts[statusIdx + 2] ?? '';
+
+    interfaces.push({
+      name: fullName,
+      shortName,
+      switchNum,
+      description,
+      status: ['connected', 'notconnect', 'disabled', 'err_disabled'].includes(status) ? status : 'notconnect',
+      vlan,
+      speed: speed.replace('a-', ''),
+    });
+  }
+  return interfaces;
+}
+
+router.get('/interfaces/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const cacheKey = String(deviceId);
+    const now = Date.now();
+    const cached = interfaceCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      res.json({ success: true, data: cached.data });
+      return;
+    }
+
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) {
+      res.status(404).json({ success: false, error: `Device ${deviceId} not found` });
+      return;
+    }
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) {
+      res.status(400).json({ success: false, error: `Device ${device.name} has no IP` });
+      return;
+    }
+
+    const result = await pythonService.runScript('show_interfaces', deviceIp);
+    if (!result.success) {
+      res.status(500).json({ success: false, error: result.stderr || 'Failed to fetch interfaces' });
+      return;
+    }
+
+    const interfaces = parseShowInterfacesStatus(result.stdout);
+    interfaceCache.set(cacheKey, { data: interfaces, expiresAt: now + 5 * 60 * 1000 });
+    res.json({ success: true, data: interfaces });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Failed to fetch interfaces' });
+  }
+});
+
+/**
+ * POST /api/automation/config-push-bulk
+ * Push the same interface config to multiple devices in parallel.
+ * Body: { deviceIds: number[], configLines: string[], parentCmd: string, saveConfig: boolean }
+ * Responds immediately with all job objects; each runs in the background.
+ */
+router.post('/config-push-bulk', async (req: Request, res: Response) => {
+  try {
+    const { deviceIds, configLines, parentCmd, saveConfig } = req.body;
+
+    if (!Array.isArray(deviceIds) || deviceIds.length === 0 ||
+        !Array.isArray(configLines) || configLines.length === 0 || !parentCmd) {
+      res.status(400).json({
+        success: false,
+        error: 'deviceIds (non-empty array), configLines (non-empty array), and parentCmd are required',
+      });
+      return;
+    }
+
+    const triggeredBy = (req as any).user?.username || 'unknown';
+
+    // Resolve all devices first to validate IPs
+    const deviceResolutions = await Promise.all(
+      deviceIds.map(async (id: number) => {
+        const device = await netboxService.getDeviceById(id);
+        if (!device) return null;
+        const ip = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+        return { id, device, ip };
+      })
+    );
+
+    const valid = deviceResolutions.filter((r): r is NonNullable<typeof r> => r !== null && !!r.ip);
+    if (valid.length === 0) {
+      res.status(400).json({ success: false, error: 'No valid devices with IP addresses found' });
+      return;
+    }
+
+    // Create a job for each device immediately
+    const jobs = valid.map(({ id, device, ip }) => {
+      const jobId = generateJobId();
+      const job: Job = {
+        id: jobId,
+        deviceId: String(id),
+        deviceIp: ip!,
+        deviceName: device.name || 'Unknown',
+        playbook: 'config_push',
+        status: 'running',
+        triggeredBy,
+        startedAt: new Date(),
+      };
+      addJob(job);
+      return { job, ip: ip! };
+    });
+
+    // Respond immediately with all jobs
+    res.json({ success: true, data: { jobs: jobs.map(j => j.job) } });
+
+    // Execute all in parallel, each updating its own job
+    await Promise.all(
+      jobs.map(({ job, ip }) =>
+        ansibleService.runAnsiblePlaybook('config_push', ip, {
+          config_lines: configLines,
+          parent_cmd: parentCmd,
+          save_config: Boolean(saveConfig),
+        }).then((result) => {
+          job.status = result.success ? 'success' : 'failed';
+          job.output = result.stdout;
+          job.completedAt = new Date();
+          if (!result.success) job.error = result.stderr || 'config_push failed';
+        }).catch((err: Error) => {
+          job.status = 'failed';
+          job.error = err?.message || 'config_push process error';
+          job.completedAt = new Date();
+        })
+      )
+    );
+  } catch (error) {
+    console.error('Failed to start config-push-bulk:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to start bulk config push',
+    });
+  }
+});
+
+/**
+ * GET /api/automation/restore-preview/:deviceId
+ * Fetch the diff between the last two Gitea backups for this device.
+ * Returns a RestoreDiff showing which interface lines changed and what commands would revert them.
+ * Safe — read-only, no device changes.
+ */
+router.get('/restore-preview/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) {
+      res.status(404).json({ success: false, error: `Device ${deviceId} not found` });
+      return;
+    }
+
+    const facilityId  = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName  = device.name || 'unknown';
+
+    const diff = await giteaService.getRestoreDiff(facilityId, deviceName);
+    res.json({ success: true, data: diff });
+  } catch (error) {
+    console.error('Failed to get restore preview:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to fetch restore preview',
+    });
+  }
+});
+
+/**
+ * POST /api/automation/restore
+ * Execute a diff-based config restore for a device.
+ * Verifies password before executing. Pushes inverse commands via Ansible ios_config.
+ * Body: { deviceId: number, password: string, saveConfig: boolean }
+ */
+router.post('/restore', async (req: Request, res: Response) => {
+  try {
+    const { deviceId, password, saveConfig } = req.body;
+
+    if (!deviceId || !password) {
+      res.status(400).json({ success: false, error: 'deviceId and password are required' });
+      return;
+    }
+
+    // Password check (guards against accidental clicks; RBAC to come)
+    if (password !== config.adminPassword) {
+      res.status(401).json({ success: false, error: 'Incorrect password' });
+      return;
+    }
+
+    const device = await netboxService.getDeviceById(parseInt(deviceId, 10));
+    if (!device) {
+      res.status(404).json({ success: false, error: `Device ${deviceId} not found` });
+      return;
+    }
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) {
+      res.status(400).json({ success: false, error: `Device ${device.name} has no IP` });
+      return;
+    }
+
+    const facilityId = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName = device.name || 'unknown';
+    const diff = await giteaService.getRestoreDiff(facilityId, deviceName);
+
+    if (!diff.hasChanges) {
+      res.status(400).json({ success: false, error: 'No changes to restore — device config matches previous backup' });
+      return;
+    }
+
+    const triggeredBy = (req as any).user?.username || 'unknown';
+
+    // Create one job per changed interface
+    const jobs: Job[] = diff.changes.map((change) => {
+      const job: Job = {
+        id: generateJobId(),
+        deviceId: String(deviceId),
+        deviceIp,
+        deviceName: device.name || 'Unknown',
+        playbook: 'config_push',
+        status: 'running',
+        triggeredBy,
+        startedAt: new Date(),
+      };
+      addJob(job);
+      return job;
+    });
+
+    res.json({ success: true, data: { jobs } });
+
+    // Execute restore sequentially — order matters for IOS config context
+    for (let i = 0; i < diff.changes.length; i++) {
+      const change = diff.changes[i];
+      const job    = jobs[i];
+      try {
+        const result = await ansibleService.runAnsiblePlaybook('config_push', deviceIp, {
+          config_lines: change.restoreCommands,
+          parent_cmd: `interface ${change.interfaceName}`,
+          save_config: i === diff.changes.length - 1 ? Boolean(saveConfig) : false,
+        });
+        job.status = result.success ? 'success' : 'failed';
+        job.output = result.stdout;
+        job.completedAt = new Date();
+        if (!result.success) job.error = result.stderr || 'restore failed';
+      } catch (err: any) {
+        job.status = 'failed';
+        job.error = err?.message || 'restore process error';
+        job.completedAt = new Date();
+      }
+    }
+  } catch (error) {
+    console.error('Failed to execute restore:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to execute restore',
+    });
+  }
 });
 
 function getPlaybookDescription(name: string): string {

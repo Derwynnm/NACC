@@ -10,9 +10,10 @@ import { Server, MapPin, Cpu, Hash } from 'lucide-react';
 import { useDevice, useSWBulkHealth } from '../../api/client';
 import StatusIndicator from '../navigation/StatusIndicator';
 import EventLogViewer from '../analytics/EventLogViewer';
-import CommandOutput from './CommandOutput';
+import CommandTabs from './CommandTabs';
 import DeviceActions from './DeviceActions';
 import DeviceConfig from './DeviceConfig';
+import RestoreBackup from './RestoreBackup';
 
 interface DeviceDetailsProps {
   deviceId: number;
@@ -39,7 +40,7 @@ function swStatusToDeviceStatus(swStatus: string): string {
   }
 }
 
-type DeviceTab = 'overview' | 'configuration';
+type DeviceTab = 'overview' | 'configuration' | 'restore';
 
 export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
   const [activeTab, setActiveTab] = useState<DeviceTab>('overview');
@@ -123,7 +124,7 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
 
       {/* ── Tab Bar ────────────────────────────────────────── */}
       <div className="flex gap-1 border-b border-slate-200">
-        {(['overview', 'configuration'] as DeviceTab[]).map((tab) => (
+        {(['overview', 'configuration', 'restore'] as DeviceTab[]).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -139,14 +140,18 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
       </div>
 
       {/* ── Tab Content ────────────────────────────────────── */}
-      {activeTab === 'overview' ? (
+      {activeTab === 'overview' && (
         <>
           <EventLogViewer deviceIp={ipAddress} deviceName={deviceName} />
-          <CommandOutput deviceId={safeDeviceId} />
+          <CommandTabs deviceId={safeDeviceId} />
           <DeviceActions device={device} />
         </>
-      ) : (
+      )}
+      {activeTab === 'configuration' && (
         <DeviceConfig deviceId={safeDeviceId} deviceIp={ipAddress} deviceName={deviceName} />
+      )}
+      {activeTab === 'restore' && (
+        <RestoreBackup deviceId={safeDeviceId} deviceName={deviceName} />
       )}
     </div>
   );

@@ -5,6 +5,7 @@ interface UIState {
   selectedSiteId: string | null;
   selectedDeviceId: number | null;
   selectedIssueId: string | null;
+  selectedCategory: string | null;
 
   // Expanded sites in tree
   expandedSites: Set<string>;
@@ -17,6 +18,7 @@ interface UIState {
   selectSite: (siteId: string | null) => void;
   selectDevice: (deviceId: number | null) => void;
   selectIssue: (issueId: string | null) => void;
+  selectCategory: (category: string | null) => void;
   toggleSiteExpanded: (siteId: string) => void;
   expandSite: (siteId: string) => void;
   collapseSite: (siteId: string) => void;
@@ -28,14 +30,17 @@ export const useUIStore = create<UIState>((set) => ({
   selectedSiteId: null,
   selectedDeviceId: null,
   selectedIssueId: null,
+  selectedCategory: null,
   expandedSites: new Set(),
   showJobOutput: false,
   activeJobId: null,
 
-  // Actions
-  selectSite: (siteId) => set({ selectedSiteId: siteId }),
+  // Actions — each clears the other selection types
+  selectSite: (siteId) => set({ selectedSiteId: siteId, selectedDeviceId: null, selectedCategory: null }),
 
-  selectDevice: (deviceId) => set({ selectedDeviceId: deviceId, selectedIssueId: null }),
+  selectDevice: (deviceId) => set({ selectedDeviceId: deviceId, selectedSiteId: null, selectedCategory: null, selectedIssueId: null }),
+
+  selectCategory: (category) => set({ selectedCategory: category, selectedDeviceId: null, selectedSiteId: null }),
 
   selectIssue: (issueId) => set({ selectedIssueId: issueId }),
 

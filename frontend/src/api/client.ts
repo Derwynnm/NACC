@@ -16,6 +16,8 @@ import type {
   DashboardData,
   AutomationJob,
   Playbook,
+  InterfaceInfo,
+  RestoreDiff,
 } from '../types';
 
 const api = axios.create({
@@ -335,6 +337,64 @@ export function useConfigPush() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },
+  });
+}
+
+// Device interface list (live from device, cached 5 min backend-side)
+export function useDeviceInterfaces(deviceId: number | null) {
+  return useQuery({
+    queryKey: ['deviceInterfaces', deviceId],
+    queryFn: async () => {
+      const { data } = await api.get<ApiResponse<InterfaceInfo[]>>(`/automation/interfaces/${deviceId}`);
+      return data.data;
+    },
+    enabled: !!deviceId,
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
+// Bulk config push — same config to multiple devices
+export function useConfigPushBulk() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (payload: {
+      deviceIds: number[];
+      configLines: string[];
+      parentCmd: string;
+      saveConfig: boolean;
+    }) => {
+      const { data } = await api.post<ApiResponse<{ jobs: AutomationJob[] }>>('/automation/config-push-bulk', payload);
+      return data.data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+  });
+}
+
+// Restore preview — diff between last 2 Gitea backups
+export function useRestorePreview(deviceId: number | null) {
+  return useQuery({
+    queryKey: ['restorePreview', deviceId],
+    queryFn: async () => {
+      const { data } = await api.get<ApiResponse<RestoreDiff>>(`/automation/restore-preview/${deviceId}`);
+      return data.data;
+    },
+    enabled: !!deviceId,
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+}
+
+// Execute restore
+export function useRestoreConfig() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (payload: { deviceId: number; password: string; saveConfig: boolean }) => {
+      const { data } = await api.post<ApiResponse<{ jobs: AutomationJob[] }>>('/automation/restore', payload);
+      return data.data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
   });
 }
 

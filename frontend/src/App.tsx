@@ -8,6 +8,7 @@ import TwoPanel from './components/layout/TwoPanel';
 import SiteTree from './components/navigation/SiteTree';
 import DeviceDetails from './components/device/DeviceDetails';
 import DashboardOverview from './components/dashboard/DashboardOverview';
+import GroupConfigView from './components/site/GroupConfigView';
 import LoginPage from './components/auth/LoginPage';
 
 function App() {
@@ -46,6 +47,8 @@ function MainApp({ username, onLogout }: { username: string | null; onLogout: ()
   useSocket();
   const { data: health, isLoading: healthLoading } = useHealthCheck();
   const selectedDeviceId = useUIStore((state) => state.selectedDeviceId);
+  const selectedSiteId   = useUIStore((state) => state.selectedSiteId);
+  const selectedCategory = useUIStore((state) => state.selectedCategory);
   const selectDevice = useUIStore((state) => state.selectDevice);
 
   if (healthLoading) {
@@ -115,6 +118,10 @@ function MainApp({ username, onLogout }: { username: string | null; onLogout: ()
         right={
           selectedDeviceId ? (
             <DeviceDetails deviceId={selectedDeviceId} />
+          ) : selectedSiteId ? (
+            <GroupConfigView mode="site" id={selectedSiteId} />
+          ) : selectedCategory ? (
+            <GroupConfigView mode="category" id={selectedCategory} />
           ) : (
             <DashboardOverview />
           )

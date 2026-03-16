@@ -14,137 +14,16 @@
 import { useState, useMemo } from 'react';
 import {
   Settings, Terminal, AlertTriangle, CheckCircle,
-  XCircle, Loader2, ChevronDown,
+  XCircle, Loader2, ChevronDown, Search,
 } from 'lucide-react';
 import { useConfigPush, useJob } from '../../api/client';
+import { ConfigForm, DEFAULT_FORM, generateConfigLines } from './configUtils';
+import InterfacePicker from './InterfacePicker';
 
 interface DeviceConfigProps {
   deviceId: number;
   deviceIp: string;
   deviceName: string;
-}
-
-// ─── Form state ──────────────────────────────────────────────────────────────
-
-interface ConfigForm {
-  interfaceName: string;
-  description: string;
-  adminState: 'unchanged' | 'up' | 'down';
-  mode: 'unchanged' | 'access' | 'trunk' | 'routed';
-  accessVlan: string;
-  trunkAllowedVlans: string;
-  trunkNativeVlan: string;
-  ipAddress: string;
-  subnetMask: string;
-  portfast: 'unchanged' | 'enabled' | 'trunk' | 'disabled';
-  bpduGuard: 'unchanged' | 'enabled' | 'disabled';
-  rootGuard: 'unchanged' | 'enabled' | 'disabled';
-  portSecurityEnabled: boolean;
-  portSecurityMaxMac: string;
-  portSecurityViolation: 'protect' | 'restrict' | 'shutdown';
-  portSecuritySticky: boolean;
-  saveConfig: boolean;
-  // Negation flags — emit "no <cmd>" instead of setting a value
-  negateDescription: boolean;
-  negateAccessVlan: boolean;
-  negateAllowedVlans: boolean;
-  negateNativeVlan: boolean;
-  negateIpAddress: boolean;
-  negatePortSecurity: boolean;
-}
-
-const DEFAULT_FORM: ConfigForm = {
-  interfaceName: '',
-  description: '',
-  adminState: 'unchanged',
-  mode: 'unchanged',
-  accessVlan: '',
-  trunkAllowedVlans: '',
-  trunkNativeVlan: '',
-  ipAddress: '',
-  subnetMask: '',
-  portfast: 'unchanged',
-  bpduGuard: 'unchanged',
-  rootGuard: 'unchanged',
-  portSecurityEnabled: false,
-  portSecurityMaxMac: '',
-  portSecurityViolation: 'shutdown',
-  portSecuritySticky: false,
-  saveConfig: false,
-  negateDescription: false,
-  negateAccessVlan: false,
-  negateAllowedVlans: false,
-  negateNativeVlan: false,
-  negateIpAddress: false,
-  negatePortSecurity: false,
-};
-
-// ─── Config line generator ────────────────────────────────────────────────────
-
-function generateConfigLines(form: ConfigForm): string[] {
-  const lines: string[] = [];
-
-  if (form.negateDescription) {
-    lines.push('no description');
-  } else if (form.description.trim()) {
-    lines.push(`description ${form.description.trim()}`);
-  }
-
-  if (form.adminState === 'up')   lines.push('no shutdown');
-  if (form.adminState === 'down') lines.push('shutdown');
-
-  if (form.mode === 'routed') {
-    lines.push('no switchport');
-    if (form.negateIpAddress) {
-      lines.push('no ip address');
-    } else if (form.ipAddress.trim() && form.subnetMask.trim()) {
-      lines.push(`ip address ${form.ipAddress.trim()} ${form.subnetMask.trim()}`);
-    }
-  } else if (form.mode === 'access') {
-    lines.push('switchport mode access');
-    if (form.negateAccessVlan) {
-      lines.push('no switchport access vlan');
-    } else if (form.accessVlan.trim()) {
-      lines.push(`switchport access vlan ${form.accessVlan.trim()}`);
-    }
-  } else if (form.mode === 'trunk') {
-    lines.push('switchport mode trunk');
-    if (form.negateAllowedVlans) {
-      lines.push('no switchport trunk allowed vlan');
-    } else if (form.trunkAllowedVlans.trim()) {
-      lines.push(`switchport trunk allowed vlan ${form.trunkAllowedVlans.trim()}`);
-    }
-    if (form.negateNativeVlan) {
-      lines.push('no switchport trunk native vlan');
-    } else if (form.trunkNativeVlan.trim()) {
-      lines.push(`switchport trunk native vlan ${form.trunkNativeVlan.trim()}`);
-    }
-  }
-
-  if (form.portfast === 'enabled')  lines.push('spanning-tree portfast');
-  if (form.portfast === 'trunk')    lines.push('spanning-tree portfast trunk');
-  if (form.portfast === 'disabled') lines.push('spanning-tree portfast disable');
-
-  if (form.bpduGuard === 'enabled')  lines.push('spanning-tree bpduguard enable');
-  if (form.bpduGuard === 'disabled') lines.push('spanning-tree bpduguard disable');
-
-  if (form.rootGuard === 'enabled')  lines.push('spanning-tree guard root');
-  if (form.rootGuard === 'disabled') lines.push('no spanning-tree guard root');
-
-  if (form.negatePortSecurity) {
-    lines.push('no switchport port-security');
-  } else if (form.portSecurityEnabled) {
-    lines.push('switchport port-security');
-    if (form.portSecurityMaxMac.trim()) {
-      lines.push(`switchport port-security maximum ${form.portSecurityMaxMac.trim()}`);
-    }
-    lines.push(`switchport port-security violation ${form.portSecurityViolation}`);
-    if (form.portSecuritySticky) {
-      lines.push('switchport port-security mac-address sticky');
-    }
-  }
-
-  return lines;
 }
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
@@ -202,6 +81,7 @@ function SelectWrapper({ children }: { children: React.ReactNode }) {
 export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps) {
   const [form, setForm] = useState<ConfigForm>(DEFAULT_FORM);
   const [jobId, setJobId] = useState<string | null>(null);
+  const [showPicker, setShowPicker] = useState(false);
 
   const configPush = useConfigPush();
   const { data: job } = useJob(jobId ?? '');
@@ -247,14 +127,33 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
       <div className="p-5 space-y-6">
         {/* Interface Name */}
         <Field label="Interface">
-          <input
-            type="text"
-            value={form.interfaceName}
-            onChange={e => set('interfaceName', e.target.value)}
-            placeholder="e.g. GigabitEthernet1/0/1"
-            className={inputCls}
-          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={form.interfaceName}
+              onChange={e => set('interfaceName', e.target.value)}
+              placeholder="e.g. GigabitEthernet1/0/1"
+              className={inputCls}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPicker(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 transition-colors flex-shrink-0"
+            >
+              <Search className="w-3.5 h-3.5" />
+              Browse
+            </button>
+          </div>
         </Field>
+
+        {showPicker && (
+          <InterfacePicker
+            deviceId={deviceId}
+            deviceName={deviceName}
+            onSelect={name => { set('interfaceName', name); setShowPicker(false); }}
+            onClose={() => setShowPicker(false)}
+          />
+        )}
 
         {/* ── Interface Settings ──────────────────────────────── */}
         <div>

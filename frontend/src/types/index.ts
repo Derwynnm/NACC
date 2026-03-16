@@ -78,6 +78,39 @@ export interface Playbook {
   readOnly: boolean;
 }
 
+// Interface info returned by GET /automation/interfaces/:deviceId
+export interface InterfaceInfo {
+  name: string;        // "GigabitEthernet1/0/1"
+  shortName: string;   // "Gi1/0/1"
+  switchNum: number;   // stack member (1, 2, ...)
+  description: string;
+  status: 'connected' | 'notconnect' | 'disabled' | 'err_disabled';
+  vlan: string;
+  speed: string;
+}
+
+// Restore diff returned by GET /automation/restore-preview/:deviceId
+export interface InterfaceChange {
+  interfaceName: string;
+  addedLines: string[];
+  removedLines: string[];
+  restoreCommands: string[];
+}
+
+export interface GiteaCommit {
+  sha: string;
+  message: string;
+  timestamp: string;
+  author: string;
+}
+
+export interface RestoreDiff {
+  latestCommit: GiteaCommit;
+  previousCommit: GiteaCommit;
+  changes: InterfaceChange[];
+  hasChanges: boolean;
+}
+
 // API Response wrapper
 export interface ApiResponse<T> {
   success: boolean;
