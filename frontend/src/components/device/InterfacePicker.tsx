@@ -12,9 +12,17 @@ import { X, Loader2, AlertTriangle, ChevronRight, ChevronLeft, CheckSquare, Squa
 import { useDeviceInterfaces } from '../../api/client';
 import type { InterfaceInfo } from '../../types';
 
+interface ReferenceDevice {
+  id: number;
+  name: string;
+}
+
 interface InterfacePickerProps {
   deviceId: number;
   deviceName: string;
+  /** When browsing interfaces for a bulk push, pass all checked devices so the
+   *  user can switch between them to verify port layouts. */
+  referenceDevices?: ReferenceDevice[];
   onSelect: (interfaceNames: string[]) => void;
   onClose: () => void;
 }
@@ -192,10 +200,14 @@ function PortList({ switchNum, interfaces, selected, onToggle, onSelectAll, onDe
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
-export default function InterfacePicker({ deviceId, deviceName, onSelect, onClose }: InterfacePickerProps) {
-  // Unique per mount → always fetches fresh on open; each refresh increments to bypass both caches
+export default function InterfacePicker({ deviceId, deviceName, referenceDevices, onSelect, onClose }: InterfacePickerProps) {
+  // The device whose interfaces are currently being browsed
+  const [activeDeviceId,   setActiveDeviceId]   = useState(deviceId);
+  const [activeDeviceName, setActiveDeviceName] = useState(deviceName);
+
+  // Unique per mount → always fetches fresh on open; each refresh/device-switch increments to bypass both caches
   const [refreshCounter, setRefreshCounter] = useState(() => Date.now());
-  const { data: interfaces, isLoading, error } = useDeviceInterfaces(deviceId, refreshCounter);
+  const { data: interfaces, isLoading, error } = useDeviceInterfaces(activeDeviceId, refreshCounter);
 
   // Step tracking
   const [activeSwitchNum, setActiveSwitchNum] = useState<number | null>(null);
@@ -208,6 +220,9 @@ export default function InterfacePicker({ deviceId, deviceName, onSelect, onClos
   const [rangeEnd,   setRangeEnd]   = useState('');
   const [rangeError, setRangeError] = useState('');
 
+  // Show device tabs when multiple reference devices are provided
+  const showDeviceTabs = referenceDevices && referenceDevices.length > 1;
+
   function handleRefresh() {
     setActiveSwitchNum(null);
     setSelected(new Set());
@@ -215,6 +230,18 @@ export default function InterfacePicker({ deviceId, deviceName, onSelect, onClos
     setRangeEnd('');
     setRangeError('');
     setRefreshCounter(Date.now());
+  }
+
+  function handleSwitchDevice(dev: ReferenceDevice) {
+    if (dev.id === activeDeviceId) return;
+    setActiveDeviceId(dev.id);
+    setActiveDeviceName(dev.name);
+    setActiveSwitchNum(null);
+    setSelected(new Set());
+    setRangeStart('');
+    setRangeEnd('');
+    setRangeError('');
+    setRefreshCounter(Date.now()); // always fetch fresh when switching devices
   }
 
   // Group and sort interfaces by switch number
@@ -290,54 +317,75 @@ export default function InterfacePicker({ deviceId, deviceName, onSelect, onClos
       <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col">
 
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-          <div className="flex items-center gap-2">
-            {activeSwitchNum !== null && (
+        <div className="border-b border-slate-200">
+          <div className="flex items-center justify-between px-5 py-4">
+            <div className="flex items-center gap-2">
+              {activeSwitchNum !== null && (
+                <button
+                  onClick={() => setActiveSwitchNum(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors mr-1"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              )}
+              <div>
+                <h3 className="font-semibold text-slate-800">
+                  {activeSwitchNum !== null ? `Switch ${activeSwitchNum}` : 'Select Interface'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {activeSwitchNum !== null
+                    ? `${activeDeviceName} · click ports to select`
+                    : activeDeviceName}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1">
               <button
-                onClick={() => setActiveSwitchNum(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors mr-1"
+                onClick={handleRefresh}
+                disabled={isLoading}
+                title="Refresh interface list from device"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <RotateCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
               </button>
-            )}
-            <div>
-              <h3 className="font-semibold text-slate-800">
-                {activeSwitchNum !== null ? `Switch ${activeSwitchNum}` : 'Select Interface'}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {activeSwitchNum !== null
-                  ? `${deviceName} · click ports to select`
-                  : deviceName}
-              </p>
+              <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors">
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={handleRefresh}
-              disabled={isLoading}
-              title="Refresh interface list from device"
-              className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <RotateCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-            </button>
-            <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors">
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+
+          {/* Device tab strip — only shown when browsing on behalf of multiple devices */}
+          {showDeviceTabs && (
+            <div className="flex gap-1 overflow-x-auto px-4 pb-3 scrollbar-hide">
+              {referenceDevices!.map(dev => (
+                <button
+                  key={dev.id}
+                  onClick={() => handleSwitchDevice(dev)}
+                  className={`flex-shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-colors border ${
+                    dev.id === activeDeviceId
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-600 border-slate-300 hover:border-blue-400 hover:text-blue-600'
+                  }`}
+                >
+                  {dev.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Loading / Error */}
         {isLoading && (
           <div className="flex items-center justify-center gap-2 py-12 text-slate-500 text-sm">
             <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
-            Fetching interfaces from device…
+            Fetching interfaces from {activeDeviceName}…
           </div>
         )}
 
         {error && (
           <div className="flex items-center gap-2 m-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
             <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-            Failed to fetch interfaces — ensure the device is reachable.
+            Failed to fetch interfaces from {activeDeviceName} — ensure the device is reachable.
           </div>
         )}
 
@@ -357,7 +405,7 @@ export default function InterfacePicker({ deviceId, deviceName, onSelect, onClos
                     />
                   ))}
                   {switchNums.length === 0 && (
-                    <p className="text-center py-8 text-slate-400 text-sm">No interfaces found on this device</p>
+                    <p className="text-center py-8 text-slate-400 text-sm">No interfaces found on {activeDeviceName}</p>
                   )}
                 </div>
               )}
