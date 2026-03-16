@@ -6,6 +6,10 @@
  * and port security. A live config preview panel shows the exact IOS commands
  * that will be applied. Pressing "Apply" dispatches an Ansible ios_config job
  * via POST /api/automation/config-push.
+ *
+ * Each configurable field has a "no" toggle button. When active, the field
+ * emits a negation command (e.g. "no description") instead of a set command.
+ * Negated lines appear red in the config preview.
  */
 import { useState, useMemo } from 'react';
 import {
@@ -40,6 +44,13 @@ interface ConfigForm {
   portSecurityViolation: 'protect' | 'restrict' | 'shutdown';
   portSecuritySticky: boolean;
   saveConfig: boolean;
+  // Negation flags — emit "no <cmd>" instead of setting a value
+  negateDescription: boolean;
+  negateAccessVlan: boolean;
+  negateAllowedVlans: boolean;
+  negateNativeVlan: boolean;
+  negateIpAddress: boolean;
+  negatePortSecurity: boolean;
 }
 
 const DEFAULT_FORM: ConfigForm = {
@@ -60,6 +71,12 @@ const DEFAULT_FORM: ConfigForm = {
   portSecurityViolation: 'shutdown',
   portSecuritySticky: false,
   saveConfig: false,
+  negateDescription: false,
+  negateAccessVlan: false,
+  negateAllowedVlans: false,
+  negateNativeVlan: false,
+  negateIpAddress: false,
+  negatePortSecurity: false,
 };
 
 // ─── Config line generator ────────────────────────────────────────────────────
@@ -67,7 +84,9 @@ const DEFAULT_FORM: ConfigForm = {
 function generateConfigLines(form: ConfigForm): string[] {
   const lines: string[] = [];
 
-  if (form.description.trim()) {
+  if (form.negateDescription) {
+    lines.push('no description');
+  } else if (form.description.trim()) {
     lines.push(`description ${form.description.trim()}`);
   }
 
@@ -76,20 +95,28 @@ function generateConfigLines(form: ConfigForm): string[] {
 
   if (form.mode === 'routed') {
     lines.push('no switchport');
-    if (form.ipAddress.trim() && form.subnetMask.trim()) {
+    if (form.negateIpAddress) {
+      lines.push('no ip address');
+    } else if (form.ipAddress.trim() && form.subnetMask.trim()) {
       lines.push(`ip address ${form.ipAddress.trim()} ${form.subnetMask.trim()}`);
     }
   } else if (form.mode === 'access') {
     lines.push('switchport mode access');
-    if (form.accessVlan.trim()) {
+    if (form.negateAccessVlan) {
+      lines.push('no switchport access vlan');
+    } else if (form.accessVlan.trim()) {
       lines.push(`switchport access vlan ${form.accessVlan.trim()}`);
     }
   } else if (form.mode === 'trunk') {
     lines.push('switchport mode trunk');
-    if (form.trunkAllowedVlans.trim()) {
+    if (form.negateAllowedVlans) {
+      lines.push('no switchport trunk allowed vlan');
+    } else if (form.trunkAllowedVlans.trim()) {
       lines.push(`switchport trunk allowed vlan ${form.trunkAllowedVlans.trim()}`);
     }
-    if (form.trunkNativeVlan.trim()) {
+    if (form.negateNativeVlan) {
+      lines.push('no switchport trunk native vlan');
+    } else if (form.trunkNativeVlan.trim()) {
       lines.push(`switchport trunk native vlan ${form.trunkNativeVlan.trim()}`);
     }
   }
@@ -104,7 +131,9 @@ function generateConfigLines(form: ConfigForm): string[] {
   if (form.rootGuard === 'enabled')  lines.push('spanning-tree guard root');
   if (form.rootGuard === 'disabled') lines.push('no spanning-tree guard root');
 
-  if (form.portSecurityEnabled) {
+  if (form.negatePortSecurity) {
+    lines.push('no switchport port-security');
+  } else if (form.portSecurityEnabled) {
     lines.push('switchport port-security');
     if (form.portSecurityMaxMac.trim()) {
       lines.push(`switchport port-security maximum ${form.portSecurityMaxMac.trim()}`);
@@ -135,6 +164,24 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <label className="block text-xs font-medium text-slate-600 mb-1">{label}</label>
       {children}
     </div>
+  );
+}
+
+/** Small "no" toggle button shown alongside negatable fields. Turns red when active. */
+function NoButton({ active, onToggle, title }: { active: boolean; onToggle: () => void; title?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      title={title}
+      className={`px-2.5 py-1.5 text-xs rounded border font-mono font-semibold transition-colors flex-shrink-0 ${
+        active
+          ? 'bg-red-100 border-red-300 text-red-700 hover:bg-red-200'
+          : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'
+      }`}
+    >
+      no
+    </button>
   );
 }
 
@@ -193,7 +240,7 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
         </div>
         <div className="flex-1">
           <h3 className="font-semibold text-slate-800">Configuration Push</h3>
-          <p className="text-xs text-slate-500">Generate and apply Cisco IOS interface config</p>
+          <p className="text-xs text-slate-500">Generate and apply Cisco IOS interface config — toggle <span className="font-mono bg-slate-100 px-1 rounded">no</span> to remove a setting</p>
         </div>
       </div>
 
@@ -214,13 +261,21 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
           <SectionHeader title="Interface Settings" />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <Field label="Description">
-              <input
-                type="text"
-                value={form.description}
-                onChange={e => set('description', e.target.value)}
-                placeholder="e.g. Uplink to Core"
-                className={inputCls}
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={form.description}
+                  onChange={e => set('description', e.target.value)}
+                  disabled={form.negateDescription}
+                  placeholder="e.g. Uplink to Core"
+                  className={`${inputCls} ${form.negateDescription ? 'opacity-40' : ''}`}
+                />
+                <NoButton
+                  active={form.negateDescription}
+                  onToggle={() => set('negateDescription', !form.negateDescription)}
+                  title="Send 'no description' to remove the description"
+                />
+              </div>
             </Field>
             <Field label="Admin State">
               <div className="flex gap-3 mt-1">
@@ -259,60 +314,89 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
 
             {form.mode === 'access' && (
               <Field label="Access VLAN">
-                <input
-                  type="text"
-                  value={form.accessVlan}
-                  onChange={e => set('accessVlan', e.target.value)}
-                  placeholder="e.g. 100"
-                  className={inputCls}
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={form.accessVlan}
+                    onChange={e => set('accessVlan', e.target.value)}
+                    disabled={form.negateAccessVlan}
+                    placeholder="e.g. 100"
+                    className={`${inputCls} ${form.negateAccessVlan ? 'opacity-40' : ''}`}
+                  />
+                  <NoButton
+                    active={form.negateAccessVlan}
+                    onToggle={() => set('negateAccessVlan', !form.negateAccessVlan)}
+                    title="Send 'no switchport access vlan' to reset to default VLAN"
+                  />
+                </div>
               </Field>
             )}
 
             {form.mode === 'trunk' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <Field label="Allowed VLANs">
-                  <input
-                    type="text"
-                    value={form.trunkAllowedVlans}
-                    onChange={e => set('trunkAllowedVlans', e.target.value)}
-                    placeholder="e.g. 10,20,100-200"
-                    className={inputCls}
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={form.trunkAllowedVlans}
+                      onChange={e => set('trunkAllowedVlans', e.target.value)}
+                      disabled={form.negateAllowedVlans}
+                      placeholder="e.g. 10,20,100-200"
+                      className={`${inputCls} ${form.negateAllowedVlans ? 'opacity-40' : ''}`}
+                    />
+                    <NoButton
+                      active={form.negateAllowedVlans}
+                      onToggle={() => set('negateAllowedVlans', !form.negateAllowedVlans)}
+                      title="Send 'no switchport trunk allowed vlan' to allow all VLANs"
+                    />
+                  </div>
                 </Field>
                 <Field label="Native VLAN">
-                  <input
-                    type="text"
-                    value={form.trunkNativeVlan}
-                    onChange={e => set('trunkNativeVlan', e.target.value)}
-                    placeholder="e.g. 1"
-                    className={inputCls}
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={form.trunkNativeVlan}
+                      onChange={e => set('trunkNativeVlan', e.target.value)}
+                      disabled={form.negateNativeVlan}
+                      placeholder="e.g. 1"
+                      className={`${inputCls} ${form.negateNativeVlan ? 'opacity-40' : ''}`}
+                    />
+                    <NoButton
+                      active={form.negateNativeVlan}
+                      onToggle={() => set('negateNativeVlan', !form.negateNativeVlan)}
+                      title="Send 'no switchport trunk native vlan' to reset to VLAN 1"
+                    />
+                  </div>
                 </Field>
               </div>
             )}
 
             {form.mode === 'routed' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <Field label="IP Address">
+              <Field label="IP Address / Subnet Mask">
+                <div className="flex gap-2">
                   <input
                     type="text"
                     value={form.ipAddress}
                     onChange={e => set('ipAddress', e.target.value)}
+                    disabled={form.negateIpAddress}
                     placeholder="e.g. 10.0.0.1"
-                    className={inputCls}
+                    className={`${inputCls} ${form.negateIpAddress ? 'opacity-40' : ''}`}
                   />
-                </Field>
-                <Field label="Subnet Mask">
                   <input
                     type="text"
                     value={form.subnetMask}
                     onChange={e => set('subnetMask', e.target.value)}
+                    disabled={form.negateIpAddress}
                     placeholder="e.g. 255.255.255.0"
-                    className={inputCls}
+                    className={`${inputCls} ${form.negateIpAddress ? 'opacity-40' : ''}`}
                   />
-                </Field>
-              </div>
+                  <NoButton
+                    active={form.negateIpAddress}
+                    onToggle={() => set('negateIpAddress', !form.negateIpAddress)}
+                    title="Send 'no ip address' to remove the IP address"
+                  />
+                </div>
+              </Field>
             )}
           </div>
         </div>
@@ -355,17 +439,28 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
         {/* ── Port Security ────────────────────────────────────── */}
         <div>
           <SectionHeader title="Port Security" />
-          <label className="flex items-center gap-2 text-sm cursor-pointer select-none mb-3">
-            <input
-              type="checkbox"
-              checked={form.portSecurityEnabled}
-              onChange={e => set('portSecurityEnabled', e.target.checked)}
-              className="w-4 h-4 accent-blue-600"
+          <div className="flex items-center gap-4 mb-3">
+            <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={form.portSecurityEnabled && !form.negatePortSecurity}
+                disabled={form.negatePortSecurity}
+                onChange={e => set('portSecurityEnabled', e.target.checked)}
+                className="w-4 h-4 accent-blue-600"
+              />
+              <span className={`text-slate-700 font-medium ${form.negatePortSecurity ? 'opacity-40' : ''}`}>Enable port security</span>
+            </label>
+            <NoButton
+              active={form.negatePortSecurity}
+              onToggle={() => {
+                const next = !form.negatePortSecurity;
+                setForm(prev => ({ ...prev, negatePortSecurity: next, portSecurityEnabled: next ? false : prev.portSecurityEnabled }));
+              }}
+              title="Send 'no switchport port-security' to remove all port security"
             />
-            <span className="text-slate-700 font-medium">Enable port security</span>
-          </label>
+          </div>
 
-          {form.portSecurityEnabled && (
+          {form.portSecurityEnabled && !form.negatePortSecurity && (
             <div className="pl-6 space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <Field label="Maximum MACs">
@@ -415,7 +510,9 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
                 <span className="text-blue-400">{parentCmd}</span>
                 {'\n'}
                 {configLines.map((line, i) => (
-                  <span key={i} className="text-green-300">{'  '}{line}{'\n'}</span>
+                  <span key={i} className={line.startsWith('no ') ? 'text-red-400' : 'text-green-300'}>
+                    {'  '}{line}{'\n'}
+                  </span>
                 ))}
                 {form.saveConfig && (
                   <span className="text-yellow-400">{'end\nwrite memory\n'}</span>
