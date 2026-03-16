@@ -649,14 +649,15 @@ const interfaceCache = new Map<string, { data: object[]; expiresAt: number }>();
 function parseShowInterfacesStatus(output: string): object[] {
   const interfaces: object[] = [];
   const lines = output.split('\n');
-  // Find the "show interfaces status" section header and parse subsequent data lines
+  // Locate the "show interfaces status" table by its column header line.
+  // We cannot rely on the command echo because Netmiko strips it; instead we
+  // look for the "Port  Name  Status  Vlan  Duplex  Speed  Type" header row.
   let inStatusSection = false;
   for (const line of lines) {
-    if (/show interfaces status/i.test(line)) { inStatusSection = true; continue; }
+    // The column header marks the start of the status table
+    if (/^\s*Port\s+Name\s+Status\s+Vlan/i.test(line)) { inStatusSection = true; continue; }
     if (!inStatusSection) continue;
-    // Header line — skip
-    if (/^\s*Port\s+Name/i.test(line)) continue;
-    // Blank or separator line ends the section
+    // Blank or prompt line ends the section
     if (!line.trim() || line.startsWith('#') || /^[A-Z][\w-]+#/.test(line)) {
       if (interfaces.length > 0) break;
       continue;
@@ -714,7 +715,8 @@ router.get('/interfaces/:deviceId', async (req: Request, res: Response) => {
     const cacheKey = String(deviceId);
     const now = Date.now();
     const cached = interfaceCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
+    // Don't serve a cached empty result — re-fetch if the previous parse returned nothing
+    if (cached && cached.expiresAt > now && cached.data.length > 0) {
       res.json({ success: true, data: cached.data });
       return;
     }
