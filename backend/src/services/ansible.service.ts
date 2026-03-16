@@ -81,9 +81,10 @@ class AnsibleService {
       // Network device credentials
       ansible_user: config.network.username,
       ansible_password: config.network.password,
+      ansible_become_password: config.network.secret || config.network.password,
       // Disable host key checking for paramiko (used by network_cli)
       ansible_host_key_checking: 'false',
-      ansible_paramiko_host_key_policy: 'AutoAddPolicy',
+      ansible_paramiko_host_key_checking: 'false',
     };
     const varsJson = JSON.stringify(vars).replace(/'/g, "'\\''");
 

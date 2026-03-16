@@ -66,6 +66,7 @@ export const config = {
   network: {
     username: process.env.NETWORK_USERNAME || '',
     password: process.env.NETWORK_PASSWORD || '',
+    secret:   process.env.NETWORK_SECRET   || '', // enable password; falls back to password if unset
   },
 
   // Application admin password for local auth
