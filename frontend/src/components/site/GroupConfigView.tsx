@@ -554,7 +554,7 @@ export default function GroupConfigView({ mode, id }: GroupConfigViewProps) {
         <InterfacePicker
           deviceId={referenceDeviceId}
           deviceName={devices.find(d => d.id === referenceDeviceId)?.name ?? ''}
-          onSelect={name => { set('interfaceName', name.replace(/^interface\s+/i, '')); setShowPicker(false); }}
+          onSelect={names => { set('interfaceName', names[0]?.replace(/^interface\s+/i, '') ?? ''); setShowPicker(false); }}
           onClose={() => setShowPicker(false)}
         />
       )}

@@ -14,7 +14,7 @@
 import { useState, useMemo } from 'react';
 import {
   Settings, Terminal, AlertTriangle, CheckCircle,
-  XCircle, Loader2, ChevronDown, Search,
+  XCircle, Loader2, ChevronDown, Search, X as XIcon,
 } from 'lucide-react';
 import { useConfigPush, useJob } from '../../api/client';
 import { ConfigForm, DEFAULT_FORM, generateConfigLines } from './configUtils';
@@ -80,34 +80,59 @@ function SelectWrapper({ children }: { children: React.ReactNode }) {
 
 export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps) {
   const [form, setForm] = useState<ConfigForm>(DEFAULT_FORM);
-  const [jobId, setJobId] = useState<string | null>(null);
+  // Multiple interface names selected via picker (overrides form.interfaceName when set)
+  const [pickedInterfaces, setPickedInterfaces] = useState<string[]>([]);
+  const [jobIds, setJobIds] = useState<string[]>([]);
   const [showPicker, setShowPicker] = useState(false);
 
   const configPush = useConfigPush();
-  const { data: job } = useJob(jobId ?? '');
+  // Poll the most recent job for the status banner
+  const lastJobId = jobIds[jobIds.length - 1] ?? '';
+  const { data: job } = useJob(lastJobId);
 
   const configLines = useMemo(() => generateConfigLines(form), [form]);
-  const parentCmd = form.interfaceName.trim()
-    ? `interface ${form.interfaceName.trim()}`
-    : '';
 
-  const canApply = parentCmd.length > 0 && configLines.length > 0;
+  // Effective interface list: picked set takes priority over manual text field
+  const effectiveInterfaces = pickedInterfaces.length > 0
+    ? pickedInterfaces
+    : form.interfaceName.trim() ? [form.interfaceName.trim()] : [];
+
+  const canApply = effectiveInterfaces.length > 0 && configLines.length > 0;
   const isRunning = job?.status === 'running' || configPush.isPending;
 
   function set<K extends keyof ConfigForm>(key: K, value: ConfigForm[K]) {
     setForm(prev => ({ ...prev, [key]: value }));
   }
 
+  function handlePickerSelect(names: string[]) {
+    setPickedInterfaces(names);
+    // Also populate the text field when single selection for user visibility
+    if (names.length === 1) set('interfaceName', names[0]);
+    setShowPicker(false);
+  }
+
+  function removePicked(name: string) {
+    setPickedInterfaces(prev => prev.filter(n => n !== name));
+  }
+
   async function handleApply() {
     if (!canApply) return;
-    const result = await configPush.mutateAsync({
-      deviceId,
-      configLines,
-      parentCmd,
-      saveConfig: form.saveConfig,
-    });
-    setJobId(result?.id ?? null);
+    const ids: string[] = [];
+    for (const iface of effectiveInterfaces) {
+      const parentCmd = `interface ${iface}`;
+      const result = await configPush.mutateAsync({
+        deviceId,
+        configLines,
+        parentCmd,
+        saveConfig: form.saveConfig,
+      });
+      if (result?.id) ids.push(result.id);
+    }
+    setJobIds(ids);
   }
+
+  // Preview shows all selected interfaces
+  const previewInterfaces = effectiveInterfaces;
 
   const jobDone = job?.status === 'success' || job?.status === 'failed';
 
@@ -127,30 +152,59 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
       <div className="p-5 space-y-6">
         {/* Interface Name */}
         <Field label="Interface">
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={form.interfaceName}
-              onChange={e => set('interfaceName', e.target.value)}
-              placeholder="e.g. GigabitEthernet1/0/1"
-              className={inputCls}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPicker(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 transition-colors flex-shrink-0"
-            >
-              <Search className="w-3.5 h-3.5" />
-              Browse
-            </button>
-          </div>
+          {pickedInterfaces.length > 1 ? (
+            /* Multi-select pill display */
+            <div>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {pickedInterfaces.map(name => (
+                  <span key={name} className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 text-blue-800 text-xs font-mono rounded-md border border-blue-200">
+                    {name}
+                    <button
+                      type="button"
+                      onClick={() => removePicked(name)}
+                      className="text-blue-400 hover:text-blue-700 ml-0.5"
+                    >
+                      <XIcon className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPicker(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 transition-colors"
+              >
+                <Search className="w-3.5 h-3.5" />
+                Change selection
+              </button>
+            </div>
+          ) : (
+            /* Single / manual input */
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={form.interfaceName}
+                onChange={e => { set('interfaceName', e.target.value); setPickedInterfaces([]); }}
+                placeholder="e.g. GigabitEthernet1/0/1"
+                className={inputCls}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPicker(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 transition-colors flex-shrink-0"
+              >
+                <Search className="w-3.5 h-3.5" />
+                Browse
+              </button>
+            </div>
+          )}
         </Field>
 
         {showPicker && (
           <InterfacePicker
             deviceId={deviceId}
             deviceName={deviceName}
-            onSelect={name => { set('interfaceName', name); setShowPicker(false); }}
+            onSelect={handlePickerSelect}
             onClose={() => setShowPicker(false)}
           />
         )}
@@ -400,17 +454,22 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
         <div>
           <SectionHeader title="Generated Config Preview" />
           <div className="bg-slate-900 rounded-lg p-4 font-mono text-sm overflow-x-auto">
-            {!parentCmd ? (
+            {previewInterfaces.length === 0 ? (
               <p className="text-slate-500 italic">Enter an interface name to generate a preview.</p>
             ) : configLines.length === 0 ? (
               <p className="text-slate-500 italic">No changes configured — adjust the settings above.</p>
             ) : (
               <pre className="text-slate-100 whitespace-pre leading-relaxed">
-                <span className="text-blue-400">{parentCmd}</span>
-                {'\n'}
-                {configLines.map((line, i) => (
-                  <span key={i} className={line.startsWith('no ') ? 'text-red-400' : 'text-green-300'}>
-                    {'  '}{line}{'\n'}
+                {previewInterfaces.map((iface, ifIdx) => (
+                  <span key={iface}>
+                    <span className="text-blue-400">interface {iface}</span>
+                    {'\n'}
+                    {configLines.map((line, i) => (
+                      <span key={i} className={line.startsWith('no ') ? 'text-red-400' : 'text-green-300'}>
+                        {'  '}{line}{'\n'}
+                      </span>
+                    ))}
+                    {ifIdx < previewInterfaces.length - 1 && '\n'}
                   </span>
                 ))}
                 {form.saveConfig && (
@@ -463,7 +522,9 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-1.5 text-xs text-amber-600">
               <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-              <span>Changes will be pushed directly to <strong>{deviceName}</strong></span>
+              <span>
+                Changes will be pushed to <strong>{effectiveInterfaces.length}</strong> interface{effectiveInterfaces.length !== 1 ? 's' : ''} on <strong>{deviceName}</strong>
+              </span>
             </div>
             <button
               onClick={handleApply}

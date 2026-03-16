@@ -154,5 +154,19 @@ SSH to device
 | `show_running.py`    | `show_running`     | Running configuration              |
 | `show_power_inline.py` | `show_power_inline` | PoE power inline status          |
 | `backup_config.py`   | `backup_config`    | SSH → running config → Gitea API   |
+| `backup_all.py`      | `backup_all`       | Backup all NetBox devices in parallel (`BACKUP_MAX_WORKERS` threads) |
 
 *(Add rows here as new scripts are created)*
+
+---
+
+## Special Usage Notes
+
+### show_interfaces.py — Interface Picker
+
+`show_interfaces.py` has two callers in the backend:
+
+1. **DeviceActions button** — runs `show interfaces status`, output shown in CommandTabs as a formatted table.
+2. **`GET /api/automation/interfaces/:deviceId`** — the backend parses the `show interfaces status` output into structured `InterfaceInfo[]` for the Interface Picker modal. Results are cached 5 minutes server-side (keyed by device ID) to avoid repeated SSH connections every time the picker is opened.
+
+The structured parse extracts: port short name, full name, stack member number (first digit in port number), description, status, VLAN, and speed.

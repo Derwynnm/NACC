@@ -2,47 +2,74 @@
 
 ## Project Overview
 
-A web application for managing network infrastructure across multiple sites with Cisco Catalyst 9300/9200 switches. Provides device visibility, SolarWinds monitoring, and Ansible-based automation from a single dashboard.
+A web application for managing network infrastructure across multiple sites with Cisco Catalyst 9300/9200 switches. Provides device visibility, SolarWinds monitoring, and automation from a single dashboard. Supports single-device and multi-device (site/category) configuration push, diff-based config restore, and structured show command output.
 
 ### Key Features
-- **Device Visibility**: Two-panel layout with hierarchical site/device navigation
+- **Device Visibility**: Two-panel layout with hierarchical site/device navigation; categories and sites are clickable for bulk operations
 - **SolarWinds Monitoring**: Device health, events, alerts, and syslog from SolarWinds
 - **Read-Only Automation**: Show commands and config backup via Python/Netmiko
-- **Configuration Push**: Interface config (STP, port security, L2/L3, descriptions) applied via Ansible `ios_config`
+- **Configuration Push**: Interface config (STP, port security, L2/L3, descriptions, negations) applied via Ansible `ios_config`; single-device or bulk (site/category)
+- **Config Restore**: Diff last two Gitea backups → generate inverse IOS commands → apply via Ansible (password-gated)
+
+---
+
+## Architecture Rule: Python vs Ansible
+
+> **Python scripts = read-only operations only.**
+> All scripts in `scripts/python/` run `show` commands or backup operations via Netmiko.
+> They never modify device configuration.
+>
+> **Ansible `ios_config` = all writes to devices.**
+> `config_push.yml` is the only playbook that changes device state. It is used for
+> both the Config Push form and the Restore from Backup feature. Using `ios_config`
+> ensures idempotency and consistent error handling.
+
+This separation is enforced in `backend/src/routes/automation.ts`:
+- `PYTHON_COMMANDS` set → routes to `pythonService.runScript()`
+- `config-push` and `restore` routes → routes to `ansibleService.runAnsiblePlaybook('config_push', ...)`
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    React Frontend (:5173)                    │
-│  ┌──────────────┐  ┌─────────────────────────────────────┐  │
-│  │  Left Panel  │  │          Right Panel                │  │
-│  │  Site Tree   │  │  Device Info + SolarWinds Events +  │  │
-│  │  - Sites     │  │  Syslog + Automation Buttons        │  │
-│  │  - Devices   │  │                                     │  │
-│  │  - Status    │  │                                     │  │
-│  └──────────────┘  └─────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                 Express Backend (:3001)                      │
-│  /api/netbox/*  /api/solarwinds/*  /api/automation/*         │
-└─────────────────────────────────────────────────────────────┘
-          │                │                │
-          ▼                ▼                ▼
-    ┌──────────┐    ┌────────────┐    ┌──────────┐
-    │  NetBox  │    │ SolarWinds │    │ Ansible  │
-    │ (NETBOX_ │    │ (SOLAR     │    │  (native)   │
-    │  URL)    │    │  WINDS_URL)│    └────┬─────┘
-    └──────────┘    └────────────┘         │
-                                           ▼
-                                    ┌────────────┐
-                                    │  Switches  │
-                                    │ (SSH)      │
-                                    └────────────┘
+┌───────────────────────────────────────────────────────────────────┐
+│                     React Frontend (:5173)                         │
+│  ┌──────────────────┐  ┌───────────────────────────────────────┐  │
+│  │   Left Panel     │  │           Right Panel                 │  │
+│  │   SiteTree       │  │  selectedDevice → DeviceDetails       │  │
+│  │   - Categories   │  │    Overview | Configuration | Restore │  │
+│  │     (clickable)  │  │  selectedSite → GroupConfigView       │  │
+│  │   - Sites        │  │  selectedCategory → GroupConfigView   │  │
+│  │     (clickable)  │  │  none → DashboardOverview             │  │
+│  │   - Devices      │  │                                       │  │
+│  └──────────────────┘  └───────────────────────────────────────┘  │
+└───────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌───────────────────────────────────────────────────────────────────┐
+│                    Express Backend (:3001)                          │
+│   /api/netbox/*   /api/solarwinds/*   /api/automation/*            │
+└───────────────────────────────────────────────────────────────────┘
+        │                │                   │
+        ▼                ▼                   ├──────────────┐
+  ┌──────────┐    ┌────────────┐             │              │
+  │  NetBox  │    │ SolarWinds │      ┌──────────┐   ┌────────────┐
+  │          │    │ (SWIS API) │      │ Python   │   │  Ansible   │
+  └──────────┘    └────────────┘      │ (Netmiko)│   │ ios_config │
+                                      │ read-only│   │  writes    │
+                                      └─────┬────┘   └─────┬──────┘
+                                            └──────┬────────┘
+                                                   ▼
+                                            ┌────────────┐
+                                            │  Switches  │
+                                            │   (SSH)    │
+                                            └────────────┘
+                                                   │
+                                            ┌──────▼─────┐
+                                            │   Gitea    │
+                                            │  (backups) │
+                                            └────────────┘
 ```
 
 ---
@@ -56,8 +83,9 @@ A web application for managing network infrastructure across multiple sites with
 | Styling | Tailwind CSS | Utility-first CSS |
 | State | React Query + Zustand | Server/UI state |
 | Backend | Express + TypeScript | API proxy server |
-| Automation | Ansible (native) | Network automation |
-| Version Control | Gitea | Config storage |
+| Automation (reads) | Python 3 + Netmiko | Show commands, config backup |
+| Automation (writes) | Ansible `ios_config` | Configuration push, restore |
+| Version Control | Gitea | Config backup storage + restore source |
 
 ---
 
@@ -68,8 +96,8 @@ All service URLs are configured via environment variables in `.env`. See `.env.e
 | Service | Env Variable | Purpose |
 |---------|-------------|---------|
 | NetBox | `NETBOX_URL` | Network inventory (source of truth) |
-| SolarWinds | `SOLARWINDS_URL` | SWIS REST API - device monitoring |
-| Gitea | `GITEA_URL` | Configuration version control |
+| SolarWinds | `SOLARWINDS_URL` | SWIS REST API — device monitoring |
+| Gitea | `GITEA_URL` | Configuration version control and restore source |
 | Backend API | `API_PORT` (default 3001) | Application API server |
 | Frontend | Vite dev server (default 5173) | Web application |
 
@@ -79,14 +107,15 @@ All service URLs are configured via environment variables in `.env`. See `.env.e
 
 Copy `.env.example` to `.env` and fill in your values. Key sections:
 
-- **Application branding**: `APP_NAME`, `APP_SHORT_NAME`, `APP_DESCRIPTION`
+- **Application**: `APP_NAME`, `APP_SHORT_NAME`, `APP_DESCRIPTION`
 - **CORS**: `CORS_ORIGINS` (comma-separated allowed origins)
 - **NetBox**: `NETBOX_URL`, `NETBOX_TOKEN`
-- **SolarWinds**: `SOLARWINDS_URL`, `SOLARWINDS_USERNAME`, `SOLARWINDS_PASSWORD`
-- **Gitea**: `GITEA_URL`, `GITEA_TOKEN`
-- **Auth**: `ADMIN_PASSWORD`
+- **SolarWinds**: `SOLARWINDS_URL`, `SOLARWINDS_USERNAME`, `SOLARWINDS_PASSWORD`, `SOLARWINDS_VERIFY_SSL`
+- **Gitea**: `GITEA_URL`, `GITEA_TOKEN`, `GITEA_BACKUP_REPO` (format: `owner/repo`)
+- **Auth**: `ADMIN_PASSWORD` — login password and restore operation authorization
 - **Ansible**: `ANSIBLE_PLAYBOOK_PATH`, `ANSIBLE_INVENTORY_PATH`
-- **Network devices**: `NETWORK_USERNAME`, `NETWORK_PASSWORD`
+- **Network devices**: `NETWORK_USERNAME`, `NETWORK_PASSWORD`, `NETWORK_SECRET` (enable secret)
+- **Python**: `PYTHON_SCRIPTS_PATH`, `BACKUP_MAX_WORKERS`
 
 ---
 
@@ -96,7 +125,8 @@ Copy `.env.example` to `.env` and fill in your values. Key sections:
 project-root/
 ├── .env                          # Environment variables (not committed)
 ├── .env.example                  # Template for .env
-├── CLAUDE.md                     # This file
+├── README.md                     # Project overview and quick start
+├── ARCHITECTURE.md               # This file
 ├── package.json                  # Root workspace config
 │
 ├── backend/                      # Express API Server
@@ -112,11 +142,13 @@ project-root/
 │       │   ├── index.ts          # Route aggregator + dashboard
 │       │   ├── netbox.ts         # NetBox proxy routes
 │       │   ├── solarwinds.ts     # SolarWinds proxy routes
-│       │   └── automation.ts     # Ansible automation routes
+│       │   └── automation.ts     # Automation routes + in-memory job store
 │       ├── services/
-│       │   ├── solarwinds.service.ts  # SWIS REST API client
-│       │   ├── netbox.service.ts      # NetBox REST API client
-│       │   ├── ansible.service.ts     # Ansible execution (native)
+│       │   ├── ansible.service.ts      # Ansible execution (config writes)
+│       │   ├── gitea.service.ts        # Gitea REST client (commit history, diff, restore)
+│       │   ├── netbox.service.ts       # NetBox REST API client
+│       │   ├── python.service.ts       # Python script runner (read-only)
+│       │   ├── solarwinds.service.ts   # SWIS REST API client
 │       │   └── statusMonitor.service.ts # Real-time device polling
 │       └── types/
 │           └── index.ts          # TypeScript types
@@ -128,8 +160,7 @@ project-root/
 │   ├── index.html
 │   └── src/
 │       ├── main.tsx              # Entry point
-│       ├── App.tsx               # Root component (auth check + layout)
-│       ├── env.d.ts              # Type declarations for build-time globals
+│       ├── App.tsx               # Root component (auth + layout + right panel routing)
 │       ├── api/
 │       │   └── client.ts         # Axios client + React Query hooks
 │       ├── components/
@@ -139,60 +170,67 @@ project-root/
 │       │   │   ├── DashboardOverview.tsx
 │       │   │   └── JobHistory.tsx
 │       │   ├── navigation/
-│       │   │   ├── SiteTree.tsx
+│       │   │   ├── SiteTree.tsx          # Clickable category/site/device tree
 │       │   │   └── StatusIndicator.tsx
 │       │   ├── device/
-│       │   │   ├── DeviceDetails.tsx   # Tab bar: Overview | Configuration
-│       │   │   ├── DeviceActions.tsx   # Read-only show commands + backup
-│       │   │   ├── DeviceConfig.tsx    # Config push form (Ansible ios_config)
-│       │   │   └── CommandOutput.tsx
+│       │   │   ├── CommandTabs.tsx       # Tabbed structured show output
+│       │   │   ├── configUtils.ts        # Shared ConfigForm + generateConfigLines()
+│       │   │   ├── DeviceDetails.tsx     # Tab bar: Overview | Configuration | Restore
+│       │   │   ├── DeviceActions.tsx     # Read-only show commands + backup buttons
+│       │   │   ├── DeviceConfig.tsx      # Interface config form (single device)
+│       │   │   ├── InterfacePicker.tsx   # Two-step interface selection modal
+│       │   │   └── RestoreBackup.tsx     # Restore-from-backup tab
+│       │   ├── site/
+│       │   │   └── GroupConfigView.tsx   # Site/category bulk config push view
 │       │   └── analytics/
 │       │       ├── EventLogViewer.tsx
 │       │       └── LogEntryRow.tsx
 │       ├── hooks/
-│       │   └── useSocket.ts
+│       │   └── useSocket.ts              # WebSocket connection
 │       ├── store/
 │       │   ├── authStore.ts
-│       │   └── uiStore.ts
+│       │   ├── commandStore.ts
+│       │   └── uiStore.ts                # selectedDevice/Site/Category state
 │       └── types/
 │           └── index.ts
 │
-├── ansible/                      # Ansible playbooks
+├── ansible/                      # Ansible playbooks (writes only)
 │   ├── ansible.cfg
 │   ├── inventory/
 │   │   └── netbox.yml
 │   ├── group_vars/
 │   │   └── all.yml
 │   └── playbooks/
-│       ├── show_running.yml
+│       ├── show_running.yml          # Read-only (via Python in practice)
 │       ├── show_version.yml
 │       ├── show_interfaces.yml
 │       ├── show_vlan.yml
 │       ├── show_power_inline.yml
 │       ├── backup_config.yml
-│       └── config_push.yml         # Interface config push (ios_config)
+│       └── config_push.yml           # WRITE — ios_config push and restore
 │
 ├── scripts/
-│   └── setup-linux.sh            # Linux development environment setup
+│   ├── python/                   # Python show/backup scripts (read-only)
+│   ├── setup-linux.sh            # Linux development environment setup
+│   ├── start-dev.sh              # Start dev servers
+│   └── mount-modules.sh          # VirtualBox mount helper
 │
-└── docker-compose.yml            # Docker setup for frontend
+└── docker-compose.yml            # Docker setup
 ```
 
 ---
 
 ## API Routes
 
-### Backend API Endpoints
-
-#### NetBox Proxy
+### NetBox Proxy
 ```
 GET  /api/netbox/sites              # List all sites
 GET  /api/netbox/sites/:facilityId  # Get site by facility ID
-GET  /api/netbox/devices            # List all devices
+GET  /api/netbox/devices            # List all devices (optional ?facility= filter)
 GET  /api/netbox/devices/:id        # Get device details
 ```
 
-#### SolarWinds Proxy
+### SolarWinds Proxy
 ```
 GET  /api/solarwinds/devices/:ip/health          # Device health by IP
 GET  /api/solarwinds/devices/:ip/events           # Device events (time-filtered)
@@ -200,20 +238,26 @@ GET  /api/solarwinds/devices/:ip/alerts           # Active alerts
 GET  /api/solarwinds/devices/:ip/alerts/history   # Alert history (time-filtered)
 GET  /api/solarwinds/devices/:ip/logs             # Unified logs (events + alerts + syslog)
 GET  /api/solarwinds/devices/:ip/syslogs          # Syslog messages (Warning+ severity)
-GET  /api/solarwinds/health/bulk                  # All device health (cached 15s)
+GET  /api/solarwinds/health/bulk                  # All device health (IP-keyed map, cached 15s)
 GET  /api/solarwinds/events/recent                # Recent events across inventory
 GET  /api/solarwinds/syslogs/recent               # Recent syslog (Warning+) across inventory
+GET  /api/solarwinds/sites/:facilityId/syslogs    # Aggregated syslog for a facility
+GET  /api/solarwinds/sites/:facilityId/events     # Aggregated events for a facility
 ```
 
-#### Automation
+### Automation
 ```
-POST /api/automation/run              # Trigger read-only playbook (show commands)
-POST /api/automation/config-push      # Push interface config via Ansible ios_config
-GET  /api/automation/jobs             # List all jobs
-GET  /api/automation/jobs/:id         # Get job status
-POST /api/automation/backup/:id       # Trigger config backup (single device)
-POST /api/automation/backup-all       # Backup all NACC inventory devices
-GET  /api/automation/playbooks        # List available playbooks
+POST /api/automation/run                    # Trigger read-only Python script (show commands)
+POST /api/automation/config-push            # Push interface config to one device (Ansible)
+POST /api/automation/config-push-bulk       # Push config to multiple devices in parallel
+GET  /api/automation/jobs                   # List all jobs (optional ?deviceId= filter)
+GET  /api/automation/jobs/:id               # Get job status and output
+POST /api/automation/backup/:id             # Trigger config backup (single device)
+POST /api/automation/backup-all             # Backup all NACC inventory devices
+GET  /api/automation/playbooks              # List available playbooks/scripts
+GET  /api/automation/interfaces/:deviceId   # Live interface list from device (5-min cache)
+GET  /api/automation/restore-preview/:id    # Diff between last two Gitea backups (read-only)
+POST /api/automation/restore                # Apply inverse commands to restore previous config
 ```
 
 ---
@@ -255,61 +299,54 @@ GET  /api/automation/playbooks        # List available playbooks
 
 ## Site Hierarchy
 
-Sites are organized by **Facility ID** (3-letter codes from NetBox). Example:
+Sites are organized by **Facility ID** (3-letter codes from NetBox). Sites are categorized using the NetBox **tenant** field:
+
+| Tenant value | Category |
+|-------------|----------|
+| `elementary` | Elementary Schools |
+| `middle school` / `junior high` | Middle Schools |
+| `high school` | High Schools |
+| `administration` | Administration |
+
+Name-based heuristics apply as fallback if tenant is not set.
 
 ```
-Site Name (FACILITY_CODE)
-├── FACILITY-9300-CORE
-├── FACILITY-9200-SW1
-└── FACILITY-9200-SW2
+Category: High Schools
+  ├── Site: Lincoln HS (LHS)
+  │     ├── LHS-9300-CORE
+  │     └── LHS-9200-SW1
+  └── Site: Washington HS (WHS)
+        └── WHS-9300-CORE
 ```
 
 ### Status Indicators
-| Status | Icon | Condition |
-|--------|------|-----------|
-| Healthy | Green circle | Health >= 80, no issues |
-| Warning | Yellow triangle | Health 50-79 or minor issues |
-| Critical | Red circle | Health < 50 or critical issues |
-| Unknown | Gray circle | No health data or offline |
+| Status | Condition |
+|--------|-----------|
+| Healthy | Health ≥ 80, no issues |
+| Warning | Health 50–79 or minor issues |
+| Critical | Health < 50 or critical issues |
+| Unknown | No health data or offline |
 
 ---
 
 ## Automation Workflows
 
-### Ansible Automation (Native Linux)
-
-**Trigger**: POST request from web app to `/api/automation/run`
-**Input**:
-```json
-{
-  "deviceId": "123",
-  "playbook": "show_version"
-}
-```
-
-**Flow**:
-1. Backend receives request
-2. Executes Ansible playbook directly via `bash -c "ansible-playbook ..."`
-3. Dynamic inventory: passes device IP directly (`-i '10.1.2.3,'`)
-4. Returns output directly to web app
-
 ### Available Playbooks
 
-| Playbook | Backend | Write? | Purpose |
-|----------|---------|--------|---------|
-| `show_running.yml` | Python | No | View current config |
-| `show_version.yml` | Python | No | Device info |
-| `show_interfaces.yml` | Python | No | Interface status |
-| `show_vlan.yml` | Python | No | VLAN information |
-| `show_power_inline.yml` | Python | No | PoE power status |
-| `backup_config.yml` | Python | Gitea | Save config to Git |
-| `config_push.yml` | Ansible | **Yes** | Push interface config via `ios_config` |
+| Playbook | Runner | Writes? | Purpose |
+|----------|--------|---------|---------|
+| `show_running` | Python | No | View current config |
+| `show_version` | Python | No | Device info, uptime, model |
+| `show_interfaces` | Python | No | Interface status (also powers Interface Picker) |
+| `show_vlan` | Python | No | VLAN configuration |
+| `show_power_inline` | Python | No | PoE power status |
+| `backup_config` | Python | Gitea only | Save running config to Gitea |
+| `backup_all` | Python | Gitea only | Bulk backup all devices in parallel |
+| `config_push` | **Ansible** | **Yes** | Push interface config via `ios_config` |
 
 ### Config Push Workflow
 
-**Trigger**: User fills out the "Configuration" tab form on any device page.
-
-**Payload** (`POST /api/automation/config-push`):
+**Single device** — `POST /api/automation/config-push`
 ```json
 {
   "deviceId": 123,
@@ -319,54 +356,185 @@ Site Name (FACILITY_CODE)
 }
 ```
 
-**Form sections** (all fields are optional — only filled values generate IOS commands):
-- **Interface**: name (required), description, admin state (no shut / shut)
-- **Layer 2/3**: mode (access / trunk / routed), access VLAN, trunk VLANs, IP address
-- **STP**: PortFast, BPDU Guard, Root Guard (each: unchanged / enabled / disabled)
-- **Port Security**: enable, max MACs, violation mode (shutdown/restrict/protect), sticky MAC
+**Bulk push** — `POST /api/automation/config-push-bulk`
+```json
+{
+  "deviceIds": [123, 124, 125],
+  "configLines": ["switchport access vlan 20"],
+  "parentCmd": "interface GigabitEthernet1/0/5",
+  "saveConfig": false
+}
+```
+Returns `{ jobs: Job[] }` immediately; each device runs Ansible in parallel.
+
+**Config form sections** (all fields optional — only filled values generate IOS commands):
+- **Interface**: name (required), description (with `no description` toggle), admin state (no shut / shut)
+- **Layer 2/3**: mode (access / trunk / routed), access VLAN, trunk VLANs, native VLAN, IP address — each with negation toggle
+- **STP**: PortFast, BPDU Guard, Root Guard (unchanged / enabled / disabled)
+- **Port Security**: enable, max MACs, violation mode (shutdown/restrict/protect), sticky MAC — with `no switchport port-security` toggle
 - **Save Config**: checkbox — adds `save_when: always` to Ansible task (`write memory`)
+
+**Negation toggles**: Each negatable field has a `no` button. When active:
+- Disables the value input (visually dimmed)
+- Generates `no description`, `no switchport access vlan`, `no ip address`, etc. instead of the set command
+- Negated lines appear red in the config preview
+
+**Multi-interface**: InterfacePicker returns `string[]`. DeviceConfig loops `configPush.mutateAsync` for each interface, collecting separate job IDs.
+
+---
+
+## Gitea Restore Workflow
+
+### `backend/src/services/gitea.service.ts`
+
+The Gitea service provides diff-based restore by comparing the last two committed backups for a device.
+
+**File path in Gitea**: `{facilityId}/{deviceName}.cfg`
+**Gitea API calls used**:
+```
+GET /api/v1/repos/{GITEA_BACKUP_REPO}/commits?path={facility}/{device}.cfg&limit=2&token=...
+GET /api/v1/repos/{GITEA_BACKUP_REPO}/raw/{sha}/{facility}/{device}.cfg?token=...
+```
+
+**`getRestoreDiff(facilityId, deviceName)` algorithm**:
+1. Fetch last 2 commit metadata from Gitea
+2. Fetch raw file content at each SHA
+3. `parseInterfaceSections(config)` — splits running-config on `^interface ` lines → `Map<interfaceName, string[]>`
+4. For each interface that differs between commits:
+   - Lines in latest but not previous → `negateIosLine(line)` (e.g. `description x` → `no description`)
+   - Lines in previous but not latest → restore as-is
+5. Returns `RestoreDiff { latestCommit, previousCommit, changes: InterfaceChange[], hasChanges }`
+
+**IOS negation rules** in `negateIosLine()`:
+| Line | Negation |
+|------|---------|
+| `description <x>` | `no description` |
+| `switchport mode <x>` | `no switchport mode` |
+| `switchport access vlan <x>` | `no switchport access vlan` |
+| `switchport trunk allowed vlan` | `no switchport trunk allowed vlan` |
+| `switchport trunk native vlan` | `no switchport trunk native vlan` |
+| `ip address <x> <x>` | `no ip address` |
+| `no switchport` | `switchport` |
+| `no shutdown` | `shutdown` |
+| `shutdown` | `no shutdown` |
+| `spanning-tree portfast` | `no spanning-tree portfast` |
+| `spanning-tree bpduguard` | `no spanning-tree bpduguard` |
+| `spanning-tree guard root` | `no spanning-tree guard root` |
+| `switchport port-security` | `no switchport port-security` |
+| *(anything else)* | `no <line>` (best-effort) |
+
+**`POST /api/automation/restore`**:
+1. Verify `password === config.adminPassword` → 401 if wrong
+2. Call `getRestoreDiff()` again (fresh)
+3. For each `InterfaceChange`, call `ansibleService.runAnsiblePlaybook('config_push', deviceIp, { configLines: change.restoreCommands, parentCmd: 'interface <name>' })`
+4. Runs **sequentially** per interface (IOS config context order matters)
+5. Returns `{ jobs: Job[] }`
 
 ---
 
 ## UI Components
 
-### Left Panel: Site Navigation
-- Collapsible tree view
-- Sites grouped by facility ID
-- Device count per site
-- Real-time status indicator (colored dot from SolarWinds health)
-- Search/filter functionality
+### Left Panel: SiteTree
 
-### Right Panel: Device Details
-When a device is selected:
+- Sites grouped by category (High Schools / Middle Schools / Elementary Schools / Administration)
+- **Category rows**: chevron button toggles expand; name button navigates (`selectCategory`) AND expands. Selected category highlighted with blue left border.
+- **Site rows**: chevron toggles expand; site name button navigates (`selectSite`) AND expands. Selected site highlighted with blue left border.
+- **Device rows**: click navigates (`selectDevice`)
+- Selecting any item clears the others (`selectedSiteId`, `selectedCategory`, `selectedDeviceId` are mutually exclusive in `uiStore.ts`)
+- Search/filter by site name, facility ID, device hostname, IP
+- Status filters (Healthy / Warning / Critical / Unknown)
+- Real-time SolarWinds health status overlay on each device/site
 
-1. **Device Info Card**
-   - Hostname, IP, Model
-   - Serial number, Software version
-   - Location (site/rack)
+### Right Panel Routing (App.tsx)
 
-The device detail view has two tabs:
+| Selected state | Right panel component |
+|---------------|----------------------|
+| `selectedDeviceId` | `DeviceDetails` |
+| `selectedSiteId` | `GroupConfigView mode="site"` |
+| `selectedCategory` | `GroupConfigView mode="category"` |
+| none | `DashboardOverview` |
 
-**Overview tab:**
-1. **SolarWinds Event Log Viewer**
-   - Health summary bar (status, CPU%, memory%, response time, packet loss)
-   - Time range selector (1h, 6h, 24h, 3d, 7d)
-   - Two-column layout: Events & Alerts | Syslog Messages
-   - "Not monitored" state for devices not in SolarWinds
-2. **Automation Actions** — show commands + config backup (read-only)
-3. **Command Output History** — expandable results of previous commands
+### GroupConfigView (`frontend/src/components/site/GroupConfigView.tsx`)
 
-**Configuration tab:**
-- Multi-section form: Interface Settings, Layer 2/3, STP, Port Security
-- Live config preview (dark code block showing exact IOS commands to be applied)
-- "Save configuration" checkbox (`write memory` after apply)
-- Apply button dispatches Ansible `ios_config` job; shows inline success/failure status
+- **Header**: site/category name + icon, device count, healthy/critical breakdown
+- **Device list**: checkbox per device (Select All / None), status dot, IP, device type
+- **Config form**: identical to DeviceConfig (shares `ConfigForm` interface and `generateConfigLines()` from `configUtils.ts`)
+- **Interface picker**: uses first checked device as the reference for live interface list
+- **Submit**: calls `useConfigPushBulk()` → `POST /api/automation/config-push-bulk` with all checked `deviceIds`
+- **Job status table**: one row per device, real-time polling via `useJob(jobId)`
 
-### Dashboard
+### DeviceDetails (`frontend/src/components/device/DeviceDetails.tsx`)
+
+Three tabs: **Overview | Configuration | Restore**
+
+**Overview tab**:
+- `EventLogViewer` — SolarWinds health bar + events/alerts/syslog
+- `CommandTabs` — tabbed structured show output (replaces `CommandOutput`)
+- `DeviceActions` — read-only show command buttons + backup button
+
+**Configuration tab**:
+- `DeviceConfig` — full config form with negation toggles
+- Interface field has a **Browse** button that opens `InterfacePicker`
+- When multiple interfaces are selected: shown as deletable blue pills; Apply loops a job per interface
+- Config preview renders all selected interfaces in sequence, negated lines in red
+
+**Restore tab**:
+- `RestoreBackup` — fetches diff via `useRestorePreview(deviceId)`
+- Shows latest/previous commit metadata side by side
+- Diff block per changed interface: removed lines (green, will be restored), added lines (red, will be negated), and the actual restore commands to be sent
+- Password field + Save Config checkbox + Restore button (disabled until password entered)
+- Job polling after submit; reset button to run again
+
+### CommandTabs (`frontend/src/components/device/CommandTabs.tsx`)
+
+Replaces the old `CommandOutput` collapsed list.
+
+**Tab bar**: All | Show Version | Show Interfaces | Show VLANs | Running Config | PoE | Backup
+
+**Structured parsers** (pure frontend functions, raw fallback if parsing fails):
+- `parseShowVersion(raw)` → version card (hostname, model, IOS version, uptime, serial)
+- `parseShowInterfaces(raw)` → sortable interface table
+- `parseShowVlan(raw)` → VLAN table
+- `parseShowPowerInline(raw)` → PoE table
+
+**All tab**: chronological collapsed list — original CommandOutput behavior preserved.
+
+### InterfacePicker (`frontend/src/components/device/InterfacePicker.tsx`)
+
+Modal opened by the **Browse** button in DeviceConfig or GroupConfigView.
+Fetches from `GET /api/automation/interfaces/:deviceId` (5-min server-side cache via Python `show_interfaces.py`).
+
+**Step 1 — Switch selector**:
+- One card per stack member (Switch 1, 2, …)
+- Shows port count, connected count, mini status dot grid
+- Click to drill into that switch
+
+**Step 2 — Port list**:
+- Ports with checkboxes (click to toggle)
+- Select All / Deselect All for this switch
+- Range input pre-populated with switch prefix (e.g. `Gi1/0/1 – Gi1/0/24`)
+- Back arrow returns to Step 1
+- Checked ports accumulate across switches
+
+**Footer**: "N ports selected" + "Use N ports" confirm button.
+Calls `onSelect(string[])` with full interface names.
+
+### Dashboard (`DashboardOverview`)
+
 - Network overview stats (total sites, devices, health breakdown)
-- Recent events across all inventory devices
-- Recent syslog messages (Warning+ severity)
+- Recent events and syslog across all inventory devices
 - Job history with expandable output
+
+---
+
+## configUtils.ts — Shared Form Logic
+
+`frontend/src/components/device/configUtils.ts` exports:
+- `ConfigForm` interface — all form fields + negation flags
+- `DEFAULT_FORM` constant
+- `generateConfigLines(form: ConfigForm): string[]` — converts form state to IOS config lines
+
+Both `DeviceConfig` and `GroupConfigView` import from this shared file. This prevents the form logic from drifting out of sync between the single-device and bulk views.
 
 ---
 
@@ -393,23 +561,24 @@ npm run build
 
 ## Security Notes
 
-### Write Operations
-- `config_push.yml` uses `cisco.ios.ios_config` — only reachable from the Configuration tab
-- A live preview shows the exact IOS commands before the user presses Apply
-- An explicit "Apply Config" button and device-name warning prevent accidental pushes
-- The "Save configuration" checkbox must be explicitly checked for `write memory` to run
-
 ### Credential Handling
 - All credentials stored in `.env` (never in code)
 - Backend proxies API calls (credentials never sent to browser)
 - SolarWinds Basic Auth credentials stored server-side only
 - `.env.example` provides a safe template with placeholder values
 
-### Future Write Operations
-When implementing write operations, add visual warnings:
-```
-[!] WARNING: This action will modify device configuration
-```
+### Config Push Safety
+- Live config preview shows exact IOS commands before the user presses Apply
+- Negated lines (`no description`, etc.) appear in **red** in the preview
+- An explicit "Apply Config" button and device-name warning prevent accidental pushes
+- The "Save configuration" checkbox must be explicitly checked for `write memory` to run
+- Bulk push shows a per-device job table — operator sees each result independently
+
+### Restore Safety
+- `POST /api/automation/restore` verifies `password === config.adminPassword` server-side (returns 401 if wrong)
+- The RestoreBackup component shows a full diff preview before any password is entered
+- RestoreBackup calls `restore-preview` first (read-only) and only enables the Restore button once `hasChanges === true` and password is entered
+- Restore commands run **sequentially** per interface (not fire-and-forget) so partial failures are visible
 
 ---
 
@@ -427,15 +596,24 @@ curl http://localhost:3001/api/solarwinds/devices/<device-ip>/health
 curl -X POST http://localhost:3001/api/automation/run \
   -H "Content-Type: application/json" \
   -d '{"deviceId":"123","playbook":"show_version"}'
+
+# Test interface picker endpoint
+curl http://localhost:3001/api/automation/interfaces/123
+
+# Test restore preview
+curl http://localhost:3001/api/automation/restore-preview/123
 ```
 
 ### End-to-End Test Flow
-1. Load web app at http://localhost:5173
-2. Verify site tree loads with site names
-3. Click a device - verify details panel loads
-4. Check SolarWinds monitoring section shows health/events/syslog
-5. Click "Show Version" - verify output appears
-6. Click "Backup Config" - verify file in Gitea
+1. Load app at `http://localhost:5173`
+2. Verify site tree loads with categorized sites
+3. Click a **category** (e.g. High Schools) — right panel shows GroupConfigView with device checklist
+4. Check 2+ devices → fill form → click Browse → InterfacePicker opens → select Switch 1 → check ports → confirm → Apply
+5. Click a **site name** — right panel shows GroupConfigView for that site
+6. Click a **device** — Overview tab shows SolarWinds events + CommandTabs
+7. Run "Show Interfaces" → Interfaces tab appears with formatted table
+8. Go to Configuration tab → fill form → Browse interface → apply to single device
+9. Go to Restore tab → verify diff loads; enter password → restore → verify on switch
 
 ---
 
@@ -445,17 +623,28 @@ curl -X POST http://localhost:3001/api/automation/run \
 - Check `SOLARWINDS_USERNAME` / `SOLARWINDS_PASSWORD` in `.env`
 - Verify SolarWinds is reachable: `curl -k $SOLARWINDS_URL`
 - Uses Basic Auth (no token refresh needed)
-- Domain prefix may be required (e.g., `DOMAIN\username`)
+- Domain prefix may be required (e.g. `DOMAIN\username`)
 
 ### NetBox Connection Issues
 - Verify `NETBOX_URL` and `NETBOX_TOKEN` in `.env`
 - Test: `curl $NETBOX_URL/api/dcim/sites/ -H "Authorization: Token $NETBOX_TOKEN"`
 
-### Automation Not Working
+### Ansible Not Working
 - Run the setup script: `./scripts/setup-linux.sh`
 - Check Ansible is installed: `ansible --version`
-- Verify `ANSIBLE_PLAYBOOK_PATH` in `.env` points to the correct directory
-- Ensure network device credentials are correct in `.env`
+- Verify `ANSIBLE_PLAYBOOK_PATH` and `ANSIBLE_INVENTORY_PATH` in `.env`
+- Check `NETWORK_SECRET` is set if devices require an enable secret
+- Review `ansible/ansible.cfg` — `[paramiko_connection]` section disables SSH key scanning
+
+### Interface Picker Empty
+- The picker calls `GET /api/automation/interfaces/:deviceId` which runs `show_interfaces.py`
+- Ensure the device is reachable via SSH and credentials are correct
+- Results are cached 5 minutes server-side; restart backend to clear cache
+
+### Restore Preview Error
+- Ensure the device has **at least two commits** in Gitea (`{facilityId}/{deviceName}.cfg`)
+- Check `GITEA_URL`, `GITEA_TOKEN`, `GITEA_BACKUP_REPO` in `.env`
+- The device's `facilityId` (from NetBox) must match the folder name in the Gitea repo
 
 ### Syslog Not Showing
 - The syslog entity is auto-discovered. Check backend logs for "Syslog entity found: ..."
@@ -467,4 +656,6 @@ curl -X POST http://localhost:3001/api/automation/run \
 ## References
 
 - [SolarWinds SWIS REST API](https://github.com/solarwinds/OrionSDK/wiki/About-SWIS)
-- [Ansible Network Modules](https://docs.ansible.com/ansible/latest/network/index.html)
+- [Ansible cisco.ios.ios_config module](https://docs.ansible.com/ansible/latest/collections/cisco/ios/ios_config_module.html)
+- [Gitea REST API](https://gitea.io/api/swagger)
+- [Netmiko documentation](https://ktbyers.github.io/netmiko/)

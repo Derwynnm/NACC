@@ -1,12 +1,18 @@
 # NACC — Network Automation Control Center
 
-A full-stack web application for managing Cisco Catalyst 9300/9200 switches across multiple sites. Provides device visibility via NetBox, real-time monitoring via SolarWinds, and network automation via Python scripts (SSH directly to devices) — all from a single pane of glass.
+A full-stack web application for managing Cisco Catalyst 9300/9200 switches across multiple sites. Provides device visibility via NetBox, real-time monitoring via SolarWinds, and network automation — all from a single pane of glass.
 
 ## Features
 
-- **Device Inventory** — Hierarchical site/device navigation with real-time status indicators sourced from NetBox
+- **Device Inventory** — Hierarchical site/device navigation with real-time status indicators sourced from NetBox; sites grouped by school category (High Schools, Middle Schools, Elementary Schools, Administration)
 - **Monitoring Dashboard** — Device health metrics (CPU, memory, response time, packet loss), events, alerts, and syslog aggregation via SolarWinds
-- **Network Automation** — Trigger Python show scripts and config backup from the UI with live output — SSH directly to devices via Netmiko
+- **Site & Category Config Views** — Click any site or school category in the nav tree to open a device checklist + bulk config form; select all or individual devices
+- **Configuration Push** — Push interface settings (description, admin state, L2/L3 mode, STP, port security) to one or more devices via Ansible `ios_config`; toggle `no` on any field to emit a negation command (`no description`, `no switchport access vlan`, etc.)
+- **Visual Interface Picker** — Two-step modal: pick a stack member (Switch 1, Switch 2…) → pick ports with checkboxes; supports range selection (e.g. Gi1/0/1–Gi1/0/24)
+- **Bulk Configuration Push** — Push the same interface config to every checked device in a site or category in parallel; per-device job status table with real-time polling
+- **Restore from Backup** — Diff-based restore: compares the last two Gitea commits for a device's `.cfg`, generates inverse IOS commands, requires admin password before applying
+- **Tabbed Show Output** — Structured tables for interfaces, VLANs, PoE, and a version card; raw fallback for unrecognized output; one tab per command type
+- **Read-Only Automation** — Trigger Python show scripts and config backup from the UI with live output — SSH directly to devices via Netmiko
 - **Real-Time Updates** — WebSocket-powered status changes pushed to the browser instantly
 - **Configuration Backup** — Back up running configs to Gitea for version control
 - **Authentication** — Session-based login with server-side credential proxying (no secrets in the browser)
@@ -17,7 +23,8 @@ A full-stack web application for managing Cisco Catalyst 9300/9200 switches acro
 |-------|-----------|
 | Frontend | React 18, TypeScript, Vite, Tailwind CSS, Zustand, React Query |
 | Backend | Express, TypeScript, Socket.io |
-| Automation | Python 3, Netmiko (Ansible reserved for future config-push operations) |
+| Automation (read-only) | Python 3, Netmiko — show commands and config backup |
+| Automation (writes) | Ansible `ios_config` — all configuration pushes and restores (idempotent) |
 | Inventory | NetBox (source of truth) |
 | Monitoring | SolarWinds (SWIS REST API) |
 | Version Control | Gitea |
@@ -28,6 +35,7 @@ A full-stack web application for managing Cisco Catalyst 9300/9200 switches acro
 
 - Node.js 20 LTS
 - Python 3 with pip packages: `netmiko`, `python-dotenv`, `requests`
+- Ansible with `cisco.ios` collection (`ansible-galaxy collection install cisco.ios`)
 - Access to NetBox, SolarWinds, and Gitea instances
 
 ```bash
@@ -78,14 +86,14 @@ Copy `.env.example` to `.env` and configure:
 | `GITEA_URL` | Gitea server URL |
 | `GITEA_TOKEN` | Gitea API token |
 | `GITEA_BACKUP_REPO` | Gitea repo for config backups (format: `owner/repo`) |
-| `ADMIN_PASSWORD` | Application login password |
+| `ADMIN_PASSWORD` | Application login password (also used to authorize restore operations) |
 | `PYTHON_SCRIPTS_PATH` | Absolute path to `scripts/python/` on the server |
 | `BACKUP_MAX_WORKERS` | Parallel threads for Backup All (default: 20) |
 | `NETWORK_USERNAME` | SSH username for network devices |
 | `NETWORK_PASSWORD` | SSH password for network devices |
 | `NETWORK_SECRET` | Enable secret for network devices |
-| `ANSIBLE_PLAYBOOK_PATH` | Reserved — absolute path to `ansible/playbooks/` |
-| `ANSIBLE_INVENTORY_PATH` | Reserved — absolute path to `ansible/inventory/netbox.yml` |
+| `ANSIBLE_PLAYBOOK_PATH` | Absolute path to `ansible/playbooks/` |
+| `ANSIBLE_INVENTORY_PATH` | Absolute path to `ansible/inventory/netbox.yml` |
 
 ## API Endpoints
 
@@ -110,26 +118,33 @@ Copy `.env.example` to `.env` and configure:
 | GET | `/api/solarwinds/devices/:ip/syslogs` | Syslog messages (Warning+) |
 | GET | `/api/solarwinds/events/recent` | Recent events across inventory |
 | GET | `/api/solarwinds/syslogs/recent` | Recent syslog across inventory |
-| POST | `/api/automation/run` | Trigger automation script |
+| POST | `/api/automation/run` | Trigger show script (read-only) |
 | GET | `/api/automation/jobs` | List automation jobs |
 | GET | `/api/automation/jobs/:id` | Job status and output |
 | GET | `/api/automation/playbooks` | List available scripts |
 | POST | `/api/automation/backup/:id` | Backup device config to Gitea |
-| POST | `/api/automation/backup-all` | Backup all devices in parallel (polls via job ID) |
+| POST | `/api/automation/backup-all` | Backup all devices in parallel |
+| POST | `/api/automation/config-push` | Push interface config to one device |
+| GET | `/api/automation/interfaces/:id` | Live interface list from device (cached 5 min) |
+| POST | `/api/automation/config-push-bulk` | Push config to multiple devices in parallel |
+| GET | `/api/automation/restore-preview/:id` | Diff between last two Gitea backups (read-only) |
+| POST | `/api/automation/restore` | Apply inverse commands to restore previous config |
 
 ## Automation Scripts
 
-All scripts are read-only — no configuration changes are made to devices. Scripts live in `scripts/python/` and SSH directly to devices using Netmiko. See [`scripts/python/README.md`](scripts/python/README.md) for the interface contract.
+Python scripts are **read-only** — they run show commands and backup operations only. No configuration changes to devices. Scripts live in `scripts/python/` and SSH directly to devices using Netmiko. See [`scripts/python/README.md`](scripts/python/README.md) for the interface contract.
 
-| Script | Command(s) | Purpose |
-|--------|-----------|---------|
-| `show_version.py` | `show version` | Device model, uptime, software version |
-| `show_interfaces.py` | `show ip interface brief` | Interface status and up/down counts |
-| `show_vlan.py` | `show vlan brief` | VLAN configuration |
-| `show_running.py` | `show running-config` | Current device configuration |
-| `show_power_inline.py` | `show power inline`, `show environment power all` | PoE power status |
-| `backup_config.py` | `show running-config` | Backup running config to Gitea via API |
-| `backup_all.py` | `show running-config` (all devices) | Bulk backup — all NetBox devices in parallel via `BACKUP_MAX_WORKERS` threads |
+All configuration writes (config push, restore) go through Ansible `ios_config` for idempotency.
+
+| Script | Command | Purpose |
+|--------|---------|---------|
+| `show_version.py` | `show_version` | Device model, uptime, software version |
+| `show_interfaces.py` | `show_interfaces` | Interface status — also powers the Interface Picker modal |
+| `show_vlan.py` | `show_vlan` | VLAN configuration |
+| `show_running.py` | `show_running` | Current device configuration |
+| `show_power_inline.py` | `show_power_inline` | PoE power status |
+| `backup_config.py` | `backup_config` | Backup running config to Gitea via API |
+| `backup_all.py` | `backup_all` | Bulk backup — all NetBox devices in parallel via `BACKUP_MAX_WORKERS` threads |
 
 ## Project Structure
 
@@ -140,23 +155,39 @@ NACC/
 │       ├── config/env.ts       # Environment config
 │       ├── middleware/auth.ts   # Authentication
 │       ├── routes/             # API route handlers
-│       └── services/           # NetBox, SolarWinds, Ansible, Python clients
+│       │   └── automation.ts   # Automation + job store (interfaces, bulk push, restore)
+│       └── services/
+│           ├── ansible.service.ts      # Ansible execution (config writes)
+│           ├── gitea.service.ts        # Gitea REST client (history, diff, restore)
+│           ├── netbox.service.ts       # NetBox REST API client
+│           ├── python.service.ts       # Python script runner (read-only)
+│           └── solarwinds.service.ts   # SolarWinds SWIS client
 ├── frontend/                   # React application
 │   └── src/
-│       ├── api/client.ts       # API hooks (React Query)
-│       ├── components/         # UI components
+│       ├── api/client.ts       # Axios client + React Query hooks
+│       ├── components/
+│       │   ├── device/
+│       │   │   ├── CommandTabs.tsx      # Tabbed structured show output
+│       │   │   ├── configUtils.ts       # Shared ConfigForm + generateConfigLines()
+│       │   │   ├── DeviceConfig.tsx     # Interface config form (single device)
+│       │   │   ├── DeviceDetails.tsx    # Tab bar: Overview | Configuration | Restore
+│       │   │   ├── DeviceActions.tsx    # Read-only show commands + backup buttons
+│       │   │   ├── InterfacePicker.tsx  # Two-step interface selection modal
+│       │   │   └── RestoreBackup.tsx    # Restore-from-backup tab
+│       │   ├── site/
+│       │   │   └── GroupConfigView.tsx  # Site/category bulk config push view
+│       │   └── navigation/
+│       │       └── SiteTree.tsx         # Clickable site + category nav tree
 │       ├── hooks/useSocket.ts  # WebSocket connection
-│       ├── store/              # Zustand state stores
+│       ├── store/uiStore.ts    # UI state (selectedDevice/Site/Category)
 │       └── types/              # TypeScript types
-├── ansible/                    # Ansible playbooks (reserved for future config-push)
+├── ansible/                    # Ansible playbooks (configuration writes)
 │   ├── playbooks/
+│   │   └── config_push.yml     # ios_config push — the only write playbook
 │   ├── inventory/
 │   └── group_vars/
 ├── scripts/
-│   ├── python/                 # Python show/backup scripts (Netmiko)
-│   ├── setup-linux.sh          # Linux environment setup
-│   ├── start-dev.sh            # Start dev servers
-│   └── mount-modules.sh        # VirtualBox mount helper
+│   └── python/                 # Python show/backup scripts (read-only, Netmiko)
 ├── docker-compose.yml          # Docker Compose config
 ├── .env.example                # Environment template
 └── ARCHITECTURE.md             # Detailed architecture docs
@@ -167,12 +198,6 @@ NACC/
 ```bash
 docker-compose up               # Start frontend container
 docker-compose down             # Stop services
-```
-
-Individual images:
-```bash
-docker build -f Dockerfile.backend -t nacc-backend .
-docker build -f Dockerfile.frontend -t nacc-frontend .
 ```
 
 ## Development
