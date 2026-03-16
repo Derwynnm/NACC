@@ -449,9 +449,16 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
               {job.status === 'success'
                 ? <CheckCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
                 : <XCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />}
-              <div>
+              <div className="min-w-0 flex-1">
                 <p className="font-medium">{job.status === 'success' ? 'Configuration applied successfully' : 'Configuration push failed'}</p>
-                {job.error && <p className="text-xs mt-0.5 opacity-80">{job.error}</p>}
+                {job.status === 'failed' && job.output && (
+                  <pre className="text-xs mt-2 whitespace-pre-wrap break-all opacity-90 max-h-48 overflow-y-auto font-mono">
+                    {job.output}
+                  </pre>
+                )}
+                {job.status === 'failed' && !job.output && job.error && (
+                  <p className="text-xs mt-0.5 opacity-80">{job.error}</p>
+                )}
               </div>
             </div>
           )}

@@ -47,6 +47,8 @@ class AnsibleService {
       };
     } catch (error: any) {
       console.error(`[Ansible] Command failed:`, error.message);
+      if (error.stdout) console.error(`[Ansible] stdout:`, error.stdout.trim());
+      if (error.stderr) console.error(`[Ansible] stderr:`, error.stderr.trim());
       return {
         success: false,
         stdout: error.stdout?.trim() || '',
