@@ -63,7 +63,7 @@ class AnsibleService {
   async runAnsiblePlaybook(
     playbook: string,
     deviceIp: string,
-    extraVars?: Record<string, string>
+    extraVars?: Record<string, string | string[] | boolean>
   ): Promise<ExecResult> {
     const playbookPath = `${config.ansible.playbookPath}/${playbook}.yml`;
 

@@ -5,12 +5,14 @@
  * Handles both transformed DeviceNode and raw NetBox API shapes via safeString(),
  * and overlays live SolarWinds status from the bulk health cache.
  */
+import { useState } from 'react';
 import { Server, MapPin, Cpu, Hash } from 'lucide-react';
 import { useDevice, useSWBulkHealth } from '../../api/client';
 import StatusIndicator from '../navigation/StatusIndicator';
 import EventLogViewer from '../analytics/EventLogViewer';
 import CommandOutput from './CommandOutput';
 import DeviceActions from './DeviceActions';
+import DeviceConfig from './DeviceConfig';
 
 interface DeviceDetailsProps {
   deviceId: number;
@@ -37,7 +39,10 @@ function swStatusToDeviceStatus(swStatus: string): string {
   }
 }
 
+type DeviceTab = 'overview' | 'configuration';
+
 export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
+  const [activeTab, setActiveTab] = useState<DeviceTab>('overview');
   const { data: device, isLoading, error } = useDevice(deviceId);
   const { data: bulkHealth } = useSWBulkHealth();
 
@@ -116,14 +121,33 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
         </div>
       </div>
 
-      {/* ── SolarWinds Monitoring ──────────────────────────── */}
-      <EventLogViewer deviceIp={ipAddress} deviceName={deviceName} />
+      {/* ── Tab Bar ────────────────────────────────────────── */}
+      <div className="flex gap-1 border-b border-slate-200">
+        {(['overview', 'configuration'] as DeviceTab[]).map((tab) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className={`px-4 py-2.5 text-sm font-medium capitalize transition-colors border-b-2 -mb-px ${
+              activeTab === tab
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+            }`}
+          >
+            {tab}
+          </button>
+        ))}
+      </div>
 
-      {/* ── Command Output History ─────────────────────────── */}
-      <CommandOutput deviceId={safeDeviceId} />
-
-      {/* ── Automation Actions ─────────────────────────────── */}
-      <DeviceActions device={device} />
+      {/* ── Tab Content ────────────────────────────────────── */}
+      {activeTab === 'overview' ? (
+        <>
+          <EventLogViewer deviceIp={ipAddress} deviceName={deviceName} />
+          <CommandOutput deviceId={safeDeviceId} />
+          <DeviceActions device={device} />
+        </>
+      ) : (
+        <DeviceConfig deviceId={safeDeviceId} deviceIp={ipAddress} deviceName={deviceName} />
+      )}
     </div>
   );
 }

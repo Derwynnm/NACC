@@ -1,0 +1,26 @@
+---
+# Push interface configuration to a Cisco IOS device.
+#
+# Required extra vars (passed as JSON from the NACC backend):
+#   config_lines  - list of IOS config commands to apply under the parent context
+#   parent_cmd    - the parent context command (e.g. "interface GigabitEthernet1/0/1")
+#
+# Optional extra vars:
+#   save_config   - boolean; when true, runs "write memory" after applying (default: false)
+#
+# Example extra-vars payload:
+#   {
+#     "config_lines": ["description Core Uplink", "no shutdown", "switchport mode access"],
+#     "parent_cmd": "interface GigabitEthernet1/0/1",
+#     "save_config": true
+#   }
+
+- name: Push interface configuration
+  hosts: all
+  gather_facts: no
+  tasks:
+    - name: Apply configuration lines
+      cisco.ios.ios_config:
+        lines: "{{ config_lines }}"
+        parents: "{{ parent_cmd }}"
+        save_when: "{{ 'always' if (save_config | default(false)) | bool else 'never' }}"

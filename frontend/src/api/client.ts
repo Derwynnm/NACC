@@ -319,6 +319,25 @@ export function useBackupAll() {
   });
 }
 
+export function useConfigPush() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (payload: {
+      deviceId: number;
+      configLines: string[];
+      parentCmd: string;
+      saveConfig: boolean;
+    }) => {
+      const { data } = await api.post<ApiResponse<AutomationJob>>('/automation/config-push', payload);
+      return data.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    },
+  });
+}
+
 // Health check
 export function useHealthCheck() {
   return useQuery({

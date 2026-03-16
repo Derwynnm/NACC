@@ -7,7 +7,8 @@ A web application for managing network infrastructure across multiple sites with
 ### Key Features
 - **Device Visibility**: Two-panel layout with hierarchical site/device navigation
 - **SolarWinds Monitoring**: Device health, events, alerts, and syslog from SolarWinds
-- **Automation**: Trigger read-only network tasks via Ansible (show commands, config backup)
+- **Read-Only Automation**: Show commands and config backup via Python/Netmiko
+- **Configuration Push**: Interface config (STP, port security, L2/L3, descriptions) applied via Ansible `ios_config`
 
 ---
 
@@ -141,8 +142,9 @@ project-root/
 │       │   │   ├── SiteTree.tsx
 │       │   │   └── StatusIndicator.tsx
 │       │   ├── device/
-│       │   │   ├── DeviceDetails.tsx
-│       │   │   ├── DeviceActions.tsx
+│       │   │   ├── DeviceDetails.tsx   # Tab bar: Overview | Configuration
+│       │   │   ├── DeviceActions.tsx   # Read-only show commands + backup
+│       │   │   ├── DeviceConfig.tsx    # Config push form (Ansible ios_config)
 │       │   │   └── CommandOutput.tsx
 │       │   └── analytics/
 │       │       ├── EventLogViewer.tsx
@@ -167,7 +169,8 @@ project-root/
 │       ├── show_interfaces.yml
 │       ├── show_vlan.yml
 │       ├── show_power_inline.yml
-│       └── backup_config.yml
+│       ├── backup_config.yml
+│       └── config_push.yml         # Interface config push (ios_config)
 │
 ├── scripts/
 │   └── setup-linux.sh            # Linux development environment setup
@@ -204,11 +207,13 @@ GET  /api/solarwinds/syslogs/recent               # Recent syslog (Warning+) acr
 
 #### Automation
 ```
-POST /api/automation/run            # Trigger Ansible playbook
-GET  /api/automation/jobs           # List all jobs
-GET  /api/automation/jobs/:id       # Get job status
-POST /api/automation/backup/:id     # Trigger config backup
-GET  /api/automation/playbooks      # List available playbooks
+POST /api/automation/run              # Trigger read-only playbook (show commands)
+POST /api/automation/config-push      # Push interface config via Ansible ios_config
+GET  /api/automation/jobs             # List all jobs
+GET  /api/automation/jobs/:id         # Get job status
+POST /api/automation/backup/:id       # Trigger config backup (single device)
+POST /api/automation/backup-all       # Backup all NACC inventory devices
+GET  /api/automation/playbooks        # List available playbooks
 ```
 
 ---
@@ -288,16 +293,38 @@ Site Name (FACILITY_CODE)
 3. Dynamic inventory: passes device IP directly (`-i '10.1.2.3,'`)
 4. Returns output directly to web app
 
-### Available Playbooks (Read-Only)
+### Available Playbooks
 
-| Playbook | Command | Purpose |
-|----------|---------|---------|
-| `show_running.yml` | `show running-config` | View current config |
-| `show_version.yml` | `show version` | Device info |
-| `show_interfaces.yml` | `show ip interface brief` | Interface status |
-| `show_vlan.yml` | `show vlan brief` | VLAN information |
-| `show_power_inline.yml` | `show power inline` | PoE power status |
-| `backup_config.yml` | Backup to Gitea | Save config to Git |
+| Playbook | Backend | Write? | Purpose |
+|----------|---------|--------|---------|
+| `show_running.yml` | Python | No | View current config |
+| `show_version.yml` | Python | No | Device info |
+| `show_interfaces.yml` | Python | No | Interface status |
+| `show_vlan.yml` | Python | No | VLAN information |
+| `show_power_inline.yml` | Python | No | PoE power status |
+| `backup_config.yml` | Python | Gitea | Save config to Git |
+| `config_push.yml` | Ansible | **Yes** | Push interface config via `ios_config` |
+
+### Config Push Workflow
+
+**Trigger**: User fills out the "Configuration" tab form on any device page.
+
+**Payload** (`POST /api/automation/config-push`):
+```json
+{
+  "deviceId": 123,
+  "configLines": ["description Core Uplink", "no shutdown", "switchport mode access", "switchport access vlan 100"],
+  "parentCmd": "interface GigabitEthernet1/0/1",
+  "saveConfig": true
+}
+```
+
+**Form sections** (all fields are optional — only filled values generate IOS commands):
+- **Interface**: name (required), description, admin state (no shut / shut)
+- **Layer 2/3**: mode (access / trunk / routed), access VLAN, trunk VLANs, IP address
+- **STP**: PortFast, BPDU Guard, Root Guard (each: unchanged / enabled / disabled)
+- **Port Security**: enable, max MACs, violation mode (shutdown/restrict/protect), sticky MAC
+- **Save Config**: checkbox — adds `save_when: always` to Ansible task (`write memory`)
 
 ---
 
@@ -318,16 +345,22 @@ When a device is selected:
    - Serial number, Software version
    - Location (site/rack)
 
-2. **SolarWinds Event Log Viewer**
+The device detail view has two tabs:
+
+**Overview tab:**
+1. **SolarWinds Event Log Viewer**
    - Health summary bar (status, CPU%, memory%, response time, packet loss)
    - Time range selector (1h, 6h, 24h, 3d, 7d)
    - Two-column layout: Events & Alerts | Syslog Messages
    - "Not monitored" state for devices not in SolarWinds
+2. **Automation Actions** — show commands + config backup (read-only)
+3. **Command Output History** — expandable results of previous commands
 
-3. **Automation Actions**
-   - Show Version / Interfaces / VLANs / Running Config / PoE (buttons)
-   - Backup to Gitea (button)
-   - Job status indicator with expandable output
+**Configuration tab:**
+- Multi-section form: Interface Settings, Layer 2/3, STP, Port Security
+- Live config preview (dark code block showing exact IOS commands to be applied)
+- "Save configuration" checkbox (`write memory` after apply)
+- Apply button dispatches Ansible `ios_config` job; shows inline success/failure status
 
 ### Dashboard
 - Network overview stats (total sites, devices, health breakdown)
@@ -360,11 +393,11 @@ npm run build
 
 ## Security Notes
 
-### Read-Only Constraints
-- All Ansible playbooks use `show` commands only
-- No `cisco.ios.ios_config` module usage
-- No configuration changes to network devices
-- Backup to Gitea is safe (writes to Git, not devices)
+### Write Operations
+- `config_push.yml` uses `cisco.ios.ios_config` — only reachable from the Configuration tab
+- A live preview shows the exact IOS commands before the user presses Apply
+- An explicit "Apply Config" button and device-name warning prevent accidental pushes
+- The "Save configuration" checkbox must be explicitly checked for `write memory` to run
 
 ### Credential Handling
 - All credentials stored in `.env` (never in code)

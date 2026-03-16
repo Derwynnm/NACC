@@ -70,9 +70,9 @@ const PYTHON_COMMANDS = [
   'backup_config', // SSH to device → get running config → push to Gitea API
 ];
 
-// Commands executed via Ansible playbooks — reserved for future config-push operations
+// Commands executed via Ansible playbooks
 const ANSIBLE_COMMANDS: string[] = [
-  // Future: 'push_vlan', 'push_interface_description', etc.
+  'config_push', // Push interface config via cisco.ios.ios_config
 ];
 
 // Combined allow-list used for validation — keeps existing validation logic unchanged
@@ -392,6 +392,86 @@ router.post('/backup-all', async (req: Request, res: Response) => {
 });
 
 /**
+ * POST /api/automation/config-push
+ * Push interface configuration to a device via Ansible ios_config.
+ * Responds immediately with a job ID; playbook runs in the background.
+ * Body: { deviceId, configLines: string[], parentCmd: string, saveConfig: boolean }
+ */
+router.post('/config-push', async (req: Request, res: Response) => {
+  try {
+    const { deviceId, configLines, parentCmd, saveConfig } = req.body;
+
+    if (!deviceId || !Array.isArray(configLines) || configLines.length === 0 || !parentCmd) {
+      res.status(400).json({
+        success: false,
+        error: 'deviceId, configLines (non-empty array), and parentCmd are required',
+      });
+      return;
+    }
+
+    const device = await netboxService.getDeviceById(parseInt(deviceId, 10));
+    if (!device) {
+      res.status(404).json({ success: false, error: `Device ${deviceId} not found` });
+      return;
+    }
+
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] ||
+      device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) {
+      res.status(400).json({ success: false, error: `Device ${device.name} has no IP address` });
+      return;
+    }
+
+    const jobId = generateJobId();
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const job: Job = {
+      id: jobId,
+      deviceId: String(deviceId),
+      deviceIp,
+      deviceName: device.name || 'Unknown',
+      playbook: 'config_push',
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    console.log(`[Automation] Config-push job ${jobId}: device=${device.name} (${deviceIp}), lines=${configLines.length}, save=${saveConfig}, user=${triggeredBy}`);
+
+    // Respond immediately so the frontend can start polling
+    res.json({ success: true, data: job });
+
+    // Run Ansible in the background
+    ansibleService.runAnsiblePlaybook('config_push', deviceIp, {
+      config_lines: configLines,
+      parent_cmd: parentCmd,
+      save_config: Boolean(saveConfig),
+    }).then((result) => {
+      job.status = result.success ? 'success' : 'failed';
+      job.output = result.stdout;
+      job.completedAt = new Date();
+      if (!result.success) {
+        job.error = result.stderr || 'config_push failed';
+        console.error(`[Automation] Config-push job ${jobId} failed: ${job.error}`);
+      } else {
+        console.log(`[Automation] Config-push job ${jobId} completed`);
+      }
+    }).catch((err: Error) => {
+      job.status = 'failed';
+      job.error = err?.message || 'config_push process error';
+      job.completedAt = new Date();
+      console.error(`[Automation] Config-push job ${jobId} process error:`, err);
+    });
+  } catch (error) {
+    console.error('Failed to start config-push:', error);
+    res.status(500).json({
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to start config push',
+    });
+  }
+});
+
+/**
  * GET /api/automation/jobs/:id
  * Get job status
  */
@@ -564,6 +644,7 @@ function getPlaybookDescription(name: string): string {
     show_vlan: 'Get VLAN configuration',
     show_power_inline: 'Get PoE power inline status',
     backup_config: 'Backup configuration to Gitea',
+    config_push: 'Push interface configuration via Ansible',
   };
   return descriptions[name] || name;
 }
