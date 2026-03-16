@@ -341,11 +341,16 @@ export function useConfigPush() {
 }
 
 // Device interface list (live from device, cached 5 min backend-side)
-export function useDeviceInterfaces(deviceId: number | null) {
+// refreshCounter: each unique value is a separate React Query cache entry.
+// When > 0, appends ?refresh=true to bypass the backend cache as well.
+export function useDeviceInterfaces(deviceId: number | null, refreshCounter = 0) {
   return useQuery({
-    queryKey: ['deviceInterfaces', deviceId],
+    queryKey: ['deviceInterfaces', deviceId, refreshCounter],
     queryFn: async () => {
-      const { data } = await api.get<ApiResponse<InterfaceInfo[]>>(`/automation/interfaces/${deviceId}`);
+      const url = refreshCounter > 0
+        ? `/automation/interfaces/${deviceId}?refresh=true`
+        : `/automation/interfaces/${deviceId}`;
+      const { data } = await api.get<ApiResponse<InterfaceInfo[]>>(url);
       return data.data;
     },
     enabled: !!deviceId,

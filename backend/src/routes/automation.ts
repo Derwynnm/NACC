@@ -714,6 +714,10 @@ router.get('/interfaces/:deviceId', async (req: Request, res: Response) => {
     const deviceId = parseInt(req.params.deviceId, 10);
     const cacheKey = String(deviceId);
     const now = Date.now();
+    // ?refresh=true bypasses the cache and forces a live SSH fetch
+    if (req.query.refresh === 'true') {
+      interfaceCache.delete(cacheKey);
+    }
     const cached = interfaceCache.get(cacheKey);
     // Don't serve a cached empty result — re-fetch if the previous parse returned nothing
     if (cached && cached.expiresAt > now && cached.data.length > 0) {

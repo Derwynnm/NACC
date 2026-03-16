@@ -8,7 +8,7 @@
  * Fetches from GET /api/automation/interfaces/:deviceId (cached 5 min server-side).
  */
 import { useState } from 'react';
-import { X, Loader2, AlertTriangle, ChevronRight, ChevronLeft, CheckSquare, Square } from 'lucide-react';
+import { X, Loader2, AlertTriangle, ChevronRight, ChevronLeft, CheckSquare, Square, RotateCcw } from 'lucide-react';
 import { useDeviceInterfaces } from '../../api/client';
 import type { InterfaceInfo } from '../../types';
 
@@ -193,7 +193,9 @@ function PortList({ switchNum, interfaces, selected, onToggle, onSelectAll, onDe
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function InterfacePicker({ deviceId, deviceName, onSelect, onClose }: InterfacePickerProps) {
-  const { data: interfaces, isLoading, error } = useDeviceInterfaces(deviceId);
+  // Unique per mount → always fetches fresh on open; each refresh increments to bypass both caches
+  const [refreshCounter, setRefreshCounter] = useState(() => Date.now());
+  const { data: interfaces, isLoading, error } = useDeviceInterfaces(deviceId, refreshCounter);
 
   // Step tracking
   const [activeSwitchNum, setActiveSwitchNum] = useState<number | null>(null);
@@ -205,6 +207,15 @@ export default function InterfacePicker({ deviceId, deviceName, onSelect, onClos
   const [rangeStart, setRangeStart] = useState('');
   const [rangeEnd,   setRangeEnd]   = useState('');
   const [rangeError, setRangeError] = useState('');
+
+  function handleRefresh() {
+    setActiveSwitchNum(null);
+    setSelected(new Set());
+    setRangeStart('');
+    setRangeEnd('');
+    setRangeError('');
+    setRefreshCounter(Date.now());
+  }
 
   // Group and sort interfaces by switch number
   const bySwitch = (interfaces ?? []).reduce<Record<number, InterfaceInfo[]>>((acc, iface) => {
@@ -300,9 +311,19 @@ export default function InterfacePicker({ deviceId, deviceName, onSelect, onClos
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={handleRefresh}
+              disabled={isLoading}
+              title="Refresh interface list from device"
+              className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <RotateCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Loading / Error */}
