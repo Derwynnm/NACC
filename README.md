@@ -7,8 +7,8 @@ A full-stack web application for managing Cisco Catalyst 9300/9200 switches acro
 - **Device Inventory** — Hierarchical site/device navigation with real-time status indicators sourced from NetBox; sites grouped by school category (High Schools, Middle Schools, Elementary Schools, Administration)
 - **Monitoring Dashboard** — Device health metrics (CPU, memory, response time, packet loss), events, alerts, and syslog aggregation via SolarWinds
 - **Site & Category Config Views** — Click any site or school category in the nav tree to open a device checklist + bulk config form; select all or individual devices
-- **Configuration Push** — Push interface settings (description, admin state, L2/L3 mode, STP, port security) to one or more devices via Ansible `ios_config`; toggle `no` on any field to emit a negation command (`no description`, `no switchport access vlan`, etc.)
-- **Visual Interface Picker** — Two-step modal: pick a stack member (Switch 1, Switch 2…) → pick ports with checkboxes; supports range selection (e.g. Gi1/0/1–Gi1/0/24)
+- **Comprehensive Configuration Push** — Push nearly every interface-level IOS command to one or more devices via Ansible `ios_config`; collapsible sections cover description/admin state, L2/L3 mode, Voice VLAN, STP, port security, PoE, Auto QoS, storm control, speed/duplex, EtherChannel, security hardening (DHCP snooping, ARP inspection, UDLD, CDP, LLDP), and advanced (MTU, IP helper, load interval); toggle `no` on any field for negation
+- **Visual Interface Picker** — Two-step modal: pick a stack member (Switch 1, Switch 2…) → pick ports with checkboxes; supports range selection; device tab strip in bulk mode lets you browse any checked device's interfaces
 - **Bulk Configuration Push** — Push the same interface config to every checked device in a site or category in parallel; per-device job status table with real-time polling
 - **Restore from Backup** — Diff-based restore: compares the last two Gitea commits for a device's `.cfg`, generates inverse IOS commands, requires admin password before applying
 - **Tabbed Show Output** — Structured tables for interfaces, VLANs, PoE, and a version card; raw fallback for unrecognized output; one tab per command type
@@ -167,13 +167,14 @@ NACC/
 │       ├── api/client.ts       # Axios client + React Query hooks
 │       ├── components/
 │       │   ├── device/
-│       │   │   ├── CommandTabs.tsx      # Tabbed structured show output
-│       │   │   ├── configUtils.ts       # Shared ConfigForm + generateConfigLines()
-│       │   │   ├── DeviceConfig.tsx     # Interface config form (single device)
-│       │   │   ├── DeviceDetails.tsx    # Tab bar: Overview | Configuration | Restore
-│       │   │   ├── DeviceActions.tsx    # Read-only show commands + backup buttons
-│       │   │   ├── InterfacePicker.tsx  # Two-step interface selection modal
-│       │   │   └── RestoreBackup.tsx    # Restore-from-backup tab
+│       │   │   ├── CommandTabs.tsx         # Tabbed structured show output
+│       │   │   ├── configUtils.ts          # Shared ConfigForm + generateConfigLines()
+│       │   │   ├── InterfaceConfigForm.tsx # Shared form UI (all sections, used by DeviceConfig + GroupConfigView)
+│       │   │   ├── DeviceConfig.tsx        # Interface config form (single device)
+│       │   │   ├── DeviceDetails.tsx       # Tab bar: Overview | Configuration | Restore
+│       │   │   ├── DeviceActions.tsx       # Read-only show commands + backup buttons
+│       │   │   ├── InterfacePicker.tsx     # Two-step interface selection modal
+│       │   │   └── RestoreBackup.tsx       # Restore-from-backup tab
 │       │   ├── site/
 │       │   │   └── GroupConfigView.tsx  # Site/category bulk config push view
 │       │   └── navigation/

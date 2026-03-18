@@ -1,23 +1,17 @@
 /**
- * DeviceConfig — Configuration push form for a Cisco IOS device.
+ * DeviceConfig — Configuration push form for a single Cisco IOS device.
  *
- * Lets the user configure interface settings (description, admin state),
- * Layer 2/3 mode (access/trunk/routed), STP (portfast, BPDU guard, root guard),
- * and port security. A live config preview panel shows the exact IOS commands
- * that will be applied. Pressing "Apply" dispatches an Ansible ios_config job
- * via POST /api/automation/config-push.
- *
- * Each configurable field has a "no" toggle button. When active, the field
- * emits a negation command (e.g. "no description") instead of a set command.
- * Negated lines appear red in the config preview.
+ * Contains the interface picker and apply/job-status logic. The actual form
+ * fields are rendered by InterfaceConfigForm (shared with GroupConfigView).
  */
 import { useState, useMemo } from 'react';
 import {
   Settings, Terminal, AlertTriangle, CheckCircle,
-  XCircle, Loader2, ChevronDown, Search, X as XIcon,
+  XCircle, Loader2, Search, X as XIcon,
 } from 'lucide-react';
 import { useConfigPush, useJob } from '../../api/client';
 import { ConfigForm, DEFAULT_FORM, generateConfigLines } from './configUtils';
+import InterfaceConfigForm from './InterfaceConfigForm';
 import InterfacePicker from './InterfacePicker';
 
 interface DeviceConfigProps {
@@ -26,16 +20,7 @@ interface DeviceConfigProps {
   deviceName: string;
 }
 
-// ─── Sub-components ───────────────────────────────────────────────────────────
-
-function SectionHeader({ title }: { title: string }) {
-  return (
-    <div className="flex items-center gap-2 mb-3">
-      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">{title}</span>
-      <div className="flex-1 h-px bg-slate-200" />
-    </div>
-  );
-}
+const inputCls = 'w-full text-sm border border-slate-300 rounded-md px-3 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent';
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -46,59 +31,34 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-/** Small "no" toggle button shown alongside negatable fields. Turns red when active. */
-function NoButton({ active, onToggle, title }: { active: boolean; onToggle: () => void; title?: string }) {
+function SectionHeader({ title }: { title: string }) {
   return (
-    <button
-      type="button"
-      onClick={onToggle}
-      title={title}
-      className={`px-2.5 py-1.5 text-xs rounded border font-mono font-semibold transition-colors flex-shrink-0 ${
-        active
-          ? 'bg-red-100 border-red-300 text-red-700 hover:bg-red-200'
-          : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'
-      }`}
-    >
-      no
-    </button>
-  );
-}
-
-const inputCls = 'w-full text-sm border border-slate-300 rounded-md px-3 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent';
-const selectCls = `${inputCls} pr-8 appearance-none`;
-
-function SelectWrapper({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="relative">
-      {children}
-      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+    <div className="flex items-center gap-2 mb-3">
+      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">{title}</span>
+      <div className="flex-1 h-px bg-slate-200" />
     </div>
   );
 }
 
-// ─── Main component ───────────────────────────────────────────────────────────
-
 export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps) {
   const [form, setForm] = useState<ConfigForm>(DEFAULT_FORM);
-  // Multiple interface names selected via picker (overrides form.interfaceName when set)
   const [pickedInterfaces, setPickedInterfaces] = useState<string[]>([]);
   const [jobIds, setJobIds] = useState<string[]>([]);
   const [showPicker, setShowPicker] = useState(false);
 
   const configPush = useConfigPush();
-  // Poll the most recent job for the status banner
   const lastJobId = jobIds[jobIds.length - 1] ?? '';
   const { data: job } = useJob(lastJobId);
 
   const configLines = useMemo(() => generateConfigLines(form), [form]);
 
-  // Effective interface list: picked set takes priority over manual text field
   const effectiveInterfaces = pickedInterfaces.length > 0
     ? pickedInterfaces
     : form.interfaceName.trim() ? [form.interfaceName.trim()] : [];
 
   const canApply = effectiveInterfaces.length > 0 && configLines.length > 0;
   const isRunning = job?.status === 'running' || configPush.isPending;
+  const jobDone = job?.status === 'success' || job?.status === 'failed';
 
   function set<K extends keyof ConfigForm>(key: K, value: ConfigForm[K]) {
     setForm(prev => ({ ...prev, [key]: value }));
@@ -106,7 +66,6 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
 
   function handlePickerSelect(names: string[]) {
     setPickedInterfaces(names);
-    // Also populate the text field when single selection for user visibility
     if (names.length === 1) set('interfaceName', names[0]);
     setShowPicker(false);
   }
@@ -131,11 +90,6 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
     setJobIds(ids);
   }
 
-  // Preview shows all selected interfaces
-  const previewInterfaces = effectiveInterfaces;
-
-  const jobDone = job?.status === 'success' || job?.status === 'failed';
-
   return (
     <div className="card">
       {/* Header */}
@@ -145,25 +99,24 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
         </div>
         <div className="flex-1">
           <h3 className="font-semibold text-slate-800">Configuration Push</h3>
-          <p className="text-xs text-slate-500">Generate and apply Cisco IOS interface config — toggle <span className="font-mono bg-slate-100 px-1 rounded">no</span> to remove a setting</p>
+          <p className="text-xs text-slate-500">
+            Generate and apply Cisco IOS interface config — toggle{' '}
+            <span className="font-mono bg-slate-100 px-1 rounded">no</span> to remove a setting
+          </p>
         </div>
       </div>
 
       <div className="p-5 space-y-6">
-        {/* Interface Name */}
+
+        {/* Interface field */}
         <Field label="Interface">
           {pickedInterfaces.length > 1 ? (
-            /* Multi-select pill display */
             <div>
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {pickedInterfaces.map(name => (
                   <span key={name} className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 text-blue-800 text-xs font-mono rounded-md border border-blue-200">
                     {name}
-                    <button
-                      type="button"
-                      onClick={() => removePicked(name)}
-                      className="text-blue-400 hover:text-blue-700 ml-0.5"
-                    >
+                    <button type="button" onClick={() => removePicked(name)} className="text-blue-400 hover:text-blue-700 ml-0.5">
                       <XIcon className="w-3 h-3" />
                     </button>
                   </span>
@@ -179,7 +132,6 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
               </button>
             </div>
           ) : (
-            /* Single / manual input */
             <div className="flex gap-2">
               <input
                 type="text"
@@ -209,258 +161,20 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
           />
         )}
 
-        {/* ── Interface Settings ──────────────────────────────── */}
-        <div>
-          <SectionHeader title="Interface Settings" />
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Field label="Description">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={form.description}
-                  onChange={e => set('description', e.target.value)}
-                  disabled={form.negateDescription}
-                  placeholder="e.g. Uplink to Core"
-                  className={`${inputCls} ${form.negateDescription ? 'opacity-40' : ''}`}
-                />
-                <NoButton
-                  active={form.negateDescription}
-                  onToggle={() => set('negateDescription', !form.negateDescription)}
-                  title="Send 'no description' to remove the description"
-                />
-              </div>
-            </Field>
-            <Field label="Admin State">
-              <div className="flex gap-3 mt-1">
-                {(['unchanged', 'up', 'down'] as const).map(s => (
-                  <label key={s} className="flex items-center gap-1.5 text-sm cursor-pointer select-none">
-                    <input
-                      type="radio"
-                      name="adminState"
-                      value={s}
-                      checked={form.adminState === s}
-                      onChange={() => set('adminState', s)}
-                      className="accent-blue-600"
-                    />
-                    <span className="capitalize text-slate-700">{s === 'up' ? 'No Shut' : s === 'down' ? 'Shut' : 'Unchanged'}</span>
-                  </label>
-                ))}
-              </div>
-            </Field>
-          </div>
-        </div>
+        {/* Shared form fields */}
+        <InterfaceConfigForm form={form} onChange={set} />
 
-        {/* ── Layer 2 / 3 ────────────────────────────────────── */}
-        <div>
-          <SectionHeader title="Layer 2 / 3" />
-          <div className="space-y-3">
-            <Field label="Mode">
-              <SelectWrapper>
-                <select value={form.mode} onChange={e => set('mode', e.target.value as ConfigForm['mode'])} className={selectCls}>
-                  <option value="unchanged">Unchanged</option>
-                  <option value="access">Access</option>
-                  <option value="trunk">Trunk</option>
-                  <option value="routed">Routed (no switchport)</option>
-                </select>
-              </SelectWrapper>
-            </Field>
-
-            {form.mode === 'access' && (
-              <Field label="Access VLAN">
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={form.accessVlan}
-                    onChange={e => set('accessVlan', e.target.value)}
-                    disabled={form.negateAccessVlan}
-                    placeholder="e.g. 100"
-                    className={`${inputCls} ${form.negateAccessVlan ? 'opacity-40' : ''}`}
-                  />
-                  <NoButton
-                    active={form.negateAccessVlan}
-                    onToggle={() => set('negateAccessVlan', !form.negateAccessVlan)}
-                    title="Send 'no switchport access vlan' to reset to default VLAN"
-                  />
-                </div>
-              </Field>
-            )}
-
-            {form.mode === 'trunk' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <Field label="Allowed VLANs">
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={form.trunkAllowedVlans}
-                      onChange={e => set('trunkAllowedVlans', e.target.value)}
-                      disabled={form.negateAllowedVlans}
-                      placeholder="e.g. 10,20,100-200"
-                      className={`${inputCls} ${form.negateAllowedVlans ? 'opacity-40' : ''}`}
-                    />
-                    <NoButton
-                      active={form.negateAllowedVlans}
-                      onToggle={() => set('negateAllowedVlans', !form.negateAllowedVlans)}
-                      title="Send 'no switchport trunk allowed vlan' to allow all VLANs"
-                    />
-                  </div>
-                </Field>
-                <Field label="Native VLAN">
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={form.trunkNativeVlan}
-                      onChange={e => set('trunkNativeVlan', e.target.value)}
-                      disabled={form.negateNativeVlan}
-                      placeholder="e.g. 1"
-                      className={`${inputCls} ${form.negateNativeVlan ? 'opacity-40' : ''}`}
-                    />
-                    <NoButton
-                      active={form.negateNativeVlan}
-                      onToggle={() => set('negateNativeVlan', !form.negateNativeVlan)}
-                      title="Send 'no switchport trunk native vlan' to reset to VLAN 1"
-                    />
-                  </div>
-                </Field>
-              </div>
-            )}
-
-            {form.mode === 'routed' && (
-              <Field label="IP Address / Subnet Mask">
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={form.ipAddress}
-                    onChange={e => set('ipAddress', e.target.value)}
-                    disabled={form.negateIpAddress}
-                    placeholder="e.g. 10.0.0.1"
-                    className={`${inputCls} ${form.negateIpAddress ? 'opacity-40' : ''}`}
-                  />
-                  <input
-                    type="text"
-                    value={form.subnetMask}
-                    onChange={e => set('subnetMask', e.target.value)}
-                    disabled={form.negateIpAddress}
-                    placeholder="e.g. 255.255.255.0"
-                    className={`${inputCls} ${form.negateIpAddress ? 'opacity-40' : ''}`}
-                  />
-                  <NoButton
-                    active={form.negateIpAddress}
-                    onToggle={() => set('negateIpAddress', !form.negateIpAddress)}
-                    title="Send 'no ip address' to remove the IP address"
-                  />
-                </div>
-              </Field>
-            )}
-          </div>
-        </div>
-
-        {/* ── STP ─────────────────────────────────────────────── */}
-        <div>
-          <SectionHeader title="Spanning Tree (STP)" />
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <Field label="PortFast">
-              <SelectWrapper>
-                <select value={form.portfast} onChange={e => set('portfast', e.target.value as ConfigForm['portfast'])} className={selectCls}>
-                  <option value="unchanged">Unchanged</option>
-                  <option value="enabled">Enabled</option>
-                  <option value="trunk">Enabled (Trunk)</option>
-                  <option value="disabled">Disabled</option>
-                </select>
-              </SelectWrapper>
-            </Field>
-            <Field label="BPDU Guard">
-              <SelectWrapper>
-                <select value={form.bpduGuard} onChange={e => set('bpduGuard', e.target.value as ConfigForm['bpduGuard'])} className={selectCls}>
-                  <option value="unchanged">Unchanged</option>
-                  <option value="enabled">Enabled</option>
-                  <option value="disabled">Disabled</option>
-                </select>
-              </SelectWrapper>
-            </Field>
-            <Field label="Root Guard">
-              <SelectWrapper>
-                <select value={form.rootGuard} onChange={e => set('rootGuard', e.target.value as ConfigForm['rootGuard'])} className={selectCls}>
-                  <option value="unchanged">Unchanged</option>
-                  <option value="enabled">Enabled</option>
-                  <option value="disabled">Disabled</option>
-                </select>
-              </SelectWrapper>
-            </Field>
-          </div>
-        </div>
-
-        {/* ── Port Security ────────────────────────────────────── */}
-        <div>
-          <SectionHeader title="Port Security" />
-          <div className="flex items-center gap-4 mb-3">
-            <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={form.portSecurityEnabled && !form.negatePortSecurity}
-                disabled={form.negatePortSecurity}
-                onChange={e => set('portSecurityEnabled', e.target.checked)}
-                className="w-4 h-4 accent-blue-600"
-              />
-              <span className={`text-slate-700 font-medium ${form.negatePortSecurity ? 'opacity-40' : ''}`}>Enable port security</span>
-            </label>
-            <NoButton
-              active={form.negatePortSecurity}
-              onToggle={() => {
-                const next = !form.negatePortSecurity;
-                setForm(prev => ({ ...prev, negatePortSecurity: next, portSecurityEnabled: next ? false : prev.portSecurityEnabled }));
-              }}
-              title="Send 'no switchport port-security' to remove all port security"
-            />
-          </div>
-
-          {form.portSecurityEnabled && !form.negatePortSecurity && (
-            <div className="pl-6 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <Field label="Maximum MACs">
-                  <input
-                    type="number"
-                    min="1"
-                    max="8192"
-                    value={form.portSecurityMaxMac}
-                    onChange={e => set('portSecurityMaxMac', e.target.value)}
-                    placeholder="e.g. 1"
-                    className={inputCls}
-                  />
-                </Field>
-                <Field label="Violation Mode">
-                  <SelectWrapper>
-                    <select value={form.portSecurityViolation} onChange={e => set('portSecurityViolation', e.target.value as ConfigForm['portSecurityViolation'])} className={selectCls}>
-                      <option value="shutdown">Shutdown (default)</option>
-                      <option value="restrict">Restrict</option>
-                      <option value="protect">Protect</option>
-                    </select>
-                  </SelectWrapper>
-                </Field>
-              </div>
-              <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.portSecuritySticky}
-                  onChange={e => set('portSecuritySticky', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600"
-                />
-                <span className="text-slate-700">Sticky MAC learning</span>
-              </label>
-            </div>
-          )}
-        </div>
-
-        {/* ── Config Preview ───────────────────────────────────── */}
+        {/* Config preview */}
         <div>
           <SectionHeader title="Generated Config Preview" />
           <div className="bg-slate-900 rounded-lg p-4 font-mono text-sm overflow-x-auto">
-            {previewInterfaces.length === 0 ? (
+            {effectiveInterfaces.length === 0 ? (
               <p className="text-slate-500 italic">Enter an interface name to generate a preview.</p>
             ) : configLines.length === 0 ? (
               <p className="text-slate-500 italic">No changes configured — adjust the settings above.</p>
             ) : (
               <pre className="text-slate-100 whitespace-pre leading-relaxed">
-                {previewInterfaces.map((iface, ifIdx) => (
+                {effectiveInterfaces.map((iface, ifIdx) => (
                   <span key={iface}>
                     <span className="text-blue-400">interface {iface}</span>
                     {'\n'}
@@ -469,7 +183,7 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
                         {'  '}{line}{'\n'}
                       </span>
                     ))}
-                    {ifIdx < previewInterfaces.length - 1 && '\n'}
+                    {ifIdx < effectiveInterfaces.length - 1 && '\n'}
                   </span>
                 ))}
                 {form.saveConfig && (
@@ -480,9 +194,8 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
           </div>
         </div>
 
-        {/* ── Footer ──────────────────────────────────────────── */}
+        {/* Footer */}
         <div className="border-t border-slate-100 pt-4 space-y-3">
-          {/* Save config checkbox */}
           <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
             <input
               type="checkbox"
@@ -494,7 +207,6 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
             <span className="text-slate-400 text-xs">(write memory)</span>
           </label>
 
-          {/* Job result banner */}
           {jobDone && job && (
             <div className={`flex items-start gap-2 rounded-lg p-3 text-sm ${
               job.status === 'success'
@@ -505,7 +217,9 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
                 ? <CheckCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
                 : <XCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />}
               <div className="min-w-0 flex-1">
-                <p className="font-medium">{job.status === 'success' ? 'Configuration applied successfully' : 'Configuration push failed'}</p>
+                <p className="font-medium">
+                  {job.status === 'success' ? 'Configuration applied successfully' : 'Configuration push failed'}
+                </p>
                 {job.status === 'failed' && job.output && (
                   <pre className="text-xs mt-2 whitespace-pre-wrap break-all opacity-90 max-h-48 overflow-y-auto font-mono">
                     {job.output}
@@ -518,12 +232,12 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
             </div>
           )}
 
-          {/* Warning + Apply button row */}
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-1.5 text-xs text-amber-600">
               <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
               <span>
-                Changes will be pushed to <strong>{effectiveInterfaces.length}</strong> interface{effectiveInterfaces.length !== 1 ? 's' : ''} on <strong>{deviceName}</strong>
+                Changes will be pushed to <strong>{effectiveInterfaces.length}</strong>{' '}
+                interface{effectiveInterfaces.length !== 1 ? 's' : ''} on <strong>{deviceName}</strong>
               </span>
             </div>
             <button
@@ -532,15 +246,9 @@ export default function DeviceConfig({ deviceId, deviceName }: DeviceConfigProps
               className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               {isRunning ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Applying…
-                </>
+                <><Loader2 className="w-4 h-4 animate-spin" /> Applying…</>
               ) : (
-                <>
-                  <Terminal className="w-4 h-4" />
-                  Apply Config
-                </>
+                <><Terminal className="w-4 h-4" /> Apply Config</>
               )}
             </button>
           </div>

@@ -173,13 +173,14 @@ project-root/
 │       │   │   ├── SiteTree.tsx          # Clickable category/site/device tree
 │       │   │   └── StatusIndicator.tsx
 │       │   ├── device/
-│       │   │   ├── CommandTabs.tsx       # Tabbed structured show output
-│       │   │   ├── configUtils.ts        # Shared ConfigForm + generateConfigLines()
-│       │   │   ├── DeviceDetails.tsx     # Tab bar: Overview | Configuration | Restore
-│       │   │   ├── DeviceActions.tsx     # Read-only show commands + backup buttons
-│       │   │   ├── DeviceConfig.tsx      # Interface config form (single device)
-│       │   │   ├── InterfacePicker.tsx   # Two-step interface selection modal
-│       │   │   └── RestoreBackup.tsx     # Restore-from-backup tab
+│       │   │   ├── CommandTabs.tsx          # Tabbed structured show output
+│       │   │   ├── configUtils.ts           # Shared ConfigForm + generateConfigLines()
+│       │   │   ├── InterfaceConfigForm.tsx  # Shared form UI (all sections, collapsible)
+│       │   │   ├── DeviceDetails.tsx        # Tab bar: Overview | Configuration | Restore
+│       │   │   ├── DeviceActions.tsx        # Read-only show commands + backup buttons
+│       │   │   ├── DeviceConfig.tsx         # Interface config wrapper (single device)
+│       │   │   ├── InterfacePicker.tsx      # Two-step interface selection modal
+│       │   │   └── RestoreBackup.tsx        # Restore-from-backup tab
 │       │   ├── site/
 │       │   │   └── GroupConfigView.tsx   # Site/category bulk config push view
 │       │   └── analytics/
@@ -367,12 +368,24 @@ Category: High Schools
 ```
 Returns `{ jobs: Job[] }` immediately; each device runs Ansible in parallel.
 
-**Config form sections** (all fields optional — only filled values generate IOS commands):
-- **Interface**: name (required), description (with `no description` toggle), admin state (no shut / shut)
-- **Layer 2/3**: mode (access / trunk / routed), access VLAN, trunk VLANs, native VLAN, IP address — each with negation toggle
-- **STP**: PortFast, BPDU Guard, Root Guard (unchanged / enabled / disabled)
-- **Port Security**: enable, max MACs, violation mode (shutdown/restrict/protect), sticky MAC — with `no switchport port-security` toggle
-- **Save Config**: checkbox — adds `save_when: always` to Ansible task (`write memory`)
+**Config form sections** (all fields optional — only filled values generate IOS commands).
+Common sections are always visible; less-used sections start collapsed (click heading to expand):
+
+| Section | Fields | Always shown |
+|---------|--------|-------------|
+| Interface | name (required), description + `no`, admin state (no shut / shut) | ✓ |
+| Layer 2/3 | mode (access/trunk/routed), access VLAN + `no`, trunk encapsulation, allowed/native VLANs + `no`, IP addr/mask + `no`, nonegotiate + `no` | ✓ |
+| Spanning Tree | PortFast, BPDU Guard, Root Guard (unchanged/enabled/disabled) | ✓ |
+| Port Security | enable, max MACs, violation mode, sticky MAC — with `no switchport port-security` | ✓ |
+| Voice VLAN | voice VLAN ID + `no` (hidden when mode = trunk/routed) | collapsed |
+| PoE | inline power (auto/never/static), consumption override mW + `no` | collapsed |
+| Auto QoS | profile (voip cisco-phone / cisco-softphone / trust) + remove | collapsed |
+| Storm Control | broadcast/multicast/unicast level % + `no`, violation action | collapsed |
+| Speed & Duplex | speed (auto/10/100/1000/10000), duplex (auto/full/half) | collapsed |
+| EtherChannel | channel-group ID + mode (active/passive/on/desirable/auto) + remove | collapsed |
+| Security Hardening | DHCP snooping trust, ARP inspection trust, IP source guard, UDLD, CDP, LLDP TX/RX | collapsed |
+| Advanced | MTU + `no`, IP helper + `no` (routed only), load-interval + `no` | collapsed |
+| Save Config | checkbox — `save_when: always` in Ansible (`write memory`) | ✓ (footer) |
 
 **Negation toggles**: Each negatable field has a `no` button. When active:
 - Disables the value input (visually dimmed)
@@ -457,9 +470,9 @@ GET /api/v1/repos/{GITEA_BACKUP_REPO}/raw/{sha}/{facility}/{device}.cfg?token=..
 ### GroupConfigView (`frontend/src/components/site/GroupConfigView.tsx`)
 
 - **Header**: site/category name + icon, device count, healthy/critical breakdown
-- **Device list**: checkbox per device (Select All / None), status dot, IP, device type
-- **Config form**: identical to DeviceConfig (shares `ConfigForm` interface and `generateConfigLines()` from `configUtils.ts`)
-- **Interface picker**: uses first checked device as the reference for live interface list
+- **Device list**: checkbox per device (Select All / None), status dot, IP, device type; category mode shows site name column
+- **Config form**: `<InterfaceConfigForm form={form} onChange={set} />` — identical rendering to DeviceConfig with all expanded sections
+- **Interface picker**: device tab strip shows all checked devices; user can switch between them to browse port layouts from any device
 - **Submit**: calls `useConfigPushBulk()` → `POST /api/automation/config-push-bulk` with all checked `deviceIds`
 - **Job status table**: one row per device, real-time polling via `useJob(jobId)`
 
@@ -502,11 +515,15 @@ Replaces the old `CommandOutput` collapsed list.
 ### InterfacePicker (`frontend/src/components/device/InterfacePicker.tsx`)
 
 Modal opened by the **Browse** button in DeviceConfig or GroupConfigView.
-Fetches from `GET /api/automation/interfaces/:deviceId` (5-min server-side cache via Python `show_interfaces.py`).
+Fetches from `GET /api/automation/interfaces/:deviceId` (always fresh per open; `?refresh=true` bypasses both server and React Query caches). Refresh button inside the modal re-fetches live data.
+
+**Props**:
+- `deviceId` / `deviceName` — initial reference device
+- `referenceDevices?: { id, name }[]` — when provided (bulk mode), shows a device tab strip so the user can browse any checked device's interface layout
 
 **Step 1 — Switch selector**:
-- One card per stack member (Switch 1, 2, …)
-- Shows port count, connected count, mini status dot grid
+- Device tab strip at top (only in bulk mode with 2+ devices); switching device resets selection and forces a fresh fetch
+- One card per stack member (Switch 1, 2, …) with port count, connected count, mini status dot grid
 - Click to drill into that switch
 
 **Step 2 — Port list**:
@@ -517,7 +534,7 @@ Fetches from `GET /api/automation/interfaces/:deviceId` (5-min server-side cache
 - Checked ports accumulate across switches
 
 **Footer**: "N ports selected" + "Use N ports" confirm button.
-Calls `onSelect(string[])` with full interface names.
+Calls `onSelect(string[])` with full interface names. In DeviceConfig, multiple ports create blue pill badges; Apply loops a separate job per interface.
 
 ### Dashboard (`DashboardOverview`)
 
@@ -527,14 +544,37 @@ Calls `onSelect(string[])` with full interface names.
 
 ---
 
-## configUtils.ts — Shared Form Logic
+## Shared Config Form Architecture
 
+The config form logic is split across two files to keep logic separate from UI:
+
+### `configUtils.ts` — Data layer
 `frontend/src/components/device/configUtils.ts` exports:
-- `ConfigForm` interface — all form fields + negation flags
-- `DEFAULT_FORM` constant
-- `generateConfigLines(form: ConfigForm): string[]` — converts form state to IOS config lines
+- `ConfigForm` interface — ~56 fields covering every configurable interface parameter + negation flags
+- `DEFAULT_FORM` constant — all fields at their "do nothing" default
+- `generateConfigLines(form: ConfigForm): string[]` — converts form state to ordered IOS config lines
 
-Both `DeviceConfig` and `GroupConfigView` import from this shared file. This prevents the form logic from drifting out of sync between the single-device and bulk views.
+### `InterfaceConfigForm.tsx` — UI layer
+`frontend/src/components/device/InterfaceConfigForm.tsx` — the single source of truth for form UI.
+Accepts `{ form: ConfigForm; onChange: (field, value) => void }`.
+Renders all sections using a `CollapsibleSection` wrapper for less-common settings.
+**Both `DeviceConfig` and `GroupConfigView` import this component** — no duplicated JSX.
+
+### How they connect
+```
+configUtils.ts          InterfaceConfigForm.tsx
+──────────────          ───────────────────────
+ConfigForm              Props: { form, onChange }
+DEFAULT_FORM            Renders all sections
+generateConfigLines()   ← form state drives command preview
+
+DeviceConfig.tsx                    GroupConfigView.tsx
+────────────────                    ───────────────────
+useState<ConfigForm>(DEFAULT_FORM)  useState<ConfigForm>(DEFAULT_FORM)
+<InterfaceConfigForm ... />         <InterfaceConfigForm ... />
++ interface picker                  + device checklist
++ apply/job-status footer           + bulk apply/job-table footer
+```
 
 ---
 

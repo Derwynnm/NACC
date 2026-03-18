@@ -280,7 +280,7 @@ function CommandContent({ cmd }: { cmd: CommandEntry }) {
 
 // ─── "All" tab — chronological list (original CommandOutput style) ─────────────
 
-function AllTab({ commands, deviceId }: { commands: CommandEntry[]; deviceId: number }) {
+function AllTab({ commands }: { commands: CommandEntry[]; deviceId?: number }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggle = (id: string) => setExpanded(prev => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
