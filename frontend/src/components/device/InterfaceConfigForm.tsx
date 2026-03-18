@@ -784,6 +784,169 @@ export default function InterfaceConfigForm({ form, onChange }: InterfaceConfigF
         </div>
       </CollapsibleSection>
 
+      {/* ── Routing & VRF ───────────────────────────────────────── */}
+      {(form.mode === 'routed' || form.mode === 'unchanged') && (
+        <CollapsibleSection title="Routing & VRF">
+          <div className="space-y-4">
+
+            {/* VRF */}
+            <div>
+              <p className="text-xs font-medium text-slate-600 mb-2">VRF Assignment</p>
+              <Field label="VRF Name">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={form.vrfName}
+                    onChange={e => set('vrfName', e.target.value)}
+                    disabled={form.negateVrf}
+                    placeholder="e.g. MGMT"
+                    className={`${inputCls} ${form.negateVrf ? 'opacity-40' : ''}`}
+                  />
+                  <NoButton
+                    active={form.negateVrf}
+                    onToggle={() => {
+                      set('negateVrf', !form.negateVrf);
+                      if (!form.negateVrf) set('vrfName', '');
+                    }}
+                    title="Send 'no vrf forwarding' to remove VRF assignment"
+                  />
+                </div>
+              </Field>
+              <p className="text-xs text-amber-600 mt-1.5 flex items-center gap-1">
+                <span className="font-medium">Note:</span> Assigning a VRF removes the IP address — re-apply it in the same push or separately.
+              </p>
+            </div>
+
+            {/* OSPF */}
+            <div>
+              <p className="text-xs font-medium text-slate-600 mb-2">OSPF</p>
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label="Process ID">
+                    <input
+                      type="text"
+                      value={form.ospfProcess}
+                      onChange={e => set('ospfProcess', e.target.value)}
+                      disabled={form.negateOspf}
+                      placeholder="e.g. 1"
+                      className={`${inputCls} ${form.negateOspf ? 'opacity-40' : ''}`}
+                    />
+                  </Field>
+                  <Field label="Area">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={form.ospfArea}
+                        onChange={e => set('ospfArea', e.target.value)}
+                        disabled={form.negateOspf}
+                        placeholder="e.g. 0"
+                        className={`${inputCls} ${form.negateOspf ? 'opacity-40' : ''}`}
+                      />
+                      <NoButton
+                        active={form.negateOspf}
+                        onToggle={() => {
+                          set('negateOspf', !form.negateOspf);
+                          if (!form.negateOspf) { set('ospfProcess', ''); set('ospfArea', ''); }
+                        }}
+                        title="Send 'no ip ospf <process> area <area>'"
+                      />
+                    </div>
+                  </Field>
+                </div>
+                <p className="text-xs text-slate-400">Both Process ID and Area are required to emit an OSPF command.</p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <Field label="Cost">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={form.ospfCost}
+                        onChange={e => set('ospfCost', e.target.value)}
+                        disabled={form.negateOspfCost}
+                        placeholder="e.g. 100"
+                        className={`${inputCls} ${form.negateOspfCost ? 'opacity-40' : ''}`}
+                      />
+                      <NoButton
+                        active={form.negateOspfCost}
+                        onToggle={() => {
+                          set('negateOspfCost', !form.negateOspfCost);
+                          if (!form.negateOspfCost) set('ospfCost', '');
+                        }}
+                        title="Send 'no ip ospf cost'"
+                      />
+                    </div>
+                  </Field>
+                  <Field label="DR Priority (0–255)">
+                    <input
+                      type="text"
+                      value={form.ospfPriority}
+                      onChange={e => set('ospfPriority', e.target.value)}
+                      placeholder="e.g. 0"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Network Type">
+                    <SelectWrapper>
+                      <select
+                        value={form.ospfNetworkType}
+                        onChange={e => set('ospfNetworkType', e.target.value as ConfigForm['ospfNetworkType'])}
+                        className={selectCls}
+                      >
+                        <option value="unchanged">Unchanged</option>
+                        <option value="broadcast">Broadcast</option>
+                        <option value="non-broadcast">Non-Broadcast</option>
+                        <option value="point-to-point">Point-to-Point</option>
+                        <option value="point-to-multipoint">Point-to-Multipoint</option>
+                      </select>
+                    </SelectWrapper>
+                  </Field>
+                </div>
+              </div>
+            </div>
+
+            {/* IPv6 */}
+            <div>
+              <p className="text-xs font-medium text-slate-600 mb-2">IPv6</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <Field label="IPv6 Address (prefix/len)">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={form.ipv6Address}
+                      onChange={e => set('ipv6Address', e.target.value)}
+                      disabled={form.negateIpv6Address}
+                      placeholder="e.g. 2001:db8::1/64"
+                      className={`${inputCls} ${form.negateIpv6Address ? 'opacity-40' : ''}`}
+                    />
+                    <NoButton
+                      active={form.negateIpv6Address}
+                      onToggle={() => {
+                        set('negateIpv6Address', !form.negateIpv6Address);
+                        if (!form.negateIpv6Address) set('ipv6Address', '');
+                      }}
+                      title="Send 'no ipv6 address'"
+                    />
+                  </div>
+                </Field>
+                <Field label="IPv6 Enable">
+                  <SelectWrapper>
+                    <select
+                      value={form.ipv6Enable}
+                      onChange={e => set('ipv6Enable', e.target.value as ConfigForm['ipv6Enable'])}
+                      className={selectCls}
+                    >
+                      <option value="unchanged">Unchanged</option>
+                      <option value="enabled">Enable (link-local only)</option>
+                      <option value="disabled">Disable (no ipv6 enable)</option>
+                    </select>
+                  </SelectWrapper>
+                </Field>
+              </div>
+            </div>
+
+          </div>
+        </CollapsibleSection>
+      )}
+
       {/* ── Advanced ─────────────────────────────────────────────── */}
       <CollapsibleSection title="Advanced">
         <div className="space-y-3">

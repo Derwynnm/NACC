@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Download, Terminal, Loader2, AlertTriangle, Zap, Play } from 'lucide-react';
+import { Download, Terminal, Loader2, Zap, Play } from 'lucide-react';
 import { useRunPlaybook, useBackupConfig, useJob } from '../../api/client';
 import { useCommandStore } from '../../store/commandStore';
 import type { DeviceNode } from '../../types';
@@ -90,15 +90,6 @@ export default function DeviceActions({ device }: DeviceActionsProps) {
       </div>
 
       <div className="p-5 space-y-4">
-        {/* Safety notice */}
-        <div className="flex items-start gap-2 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-          <AlertTriangle className="w-4 h-4 text-blue-600 mt-0.5 flex-shrink-0" />
-          <p className="text-sm text-blue-700">
-            <strong>PoC Mode:</strong> Only read-only commands are available.
-            No configuration changes will be made to devices.
-          </p>
-        </div>
-
         {/* Action grid */}
         <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
           <ActionButton icon={<Play    className="w-4 h-4" />} label="Show Version"    description="Device info"       onClick={() => handleRunPlaybook('show_version')}       disabled={isRunning} />

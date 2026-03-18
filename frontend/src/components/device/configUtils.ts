@@ -69,6 +69,16 @@ export interface ConfigForm {
   ipHelper:     string;
   loadInterval: string;
 
+  // ── Routing & VRF ────────────────────────────────────────────────────────
+  vrfName:        string;
+  ospfProcess:    string;
+  ospfArea:       string;
+  ospfCost:       string;
+  ospfPriority:   string;
+  ospfNetworkType: 'unchanged' | 'broadcast' | 'non-broadcast' | 'point-to-point' | 'point-to-multipoint';
+  ipv6Address:    string;
+  ipv6Enable:     'unchanged' | 'enabled' | 'disabled';
+
   // ── Save ─────────────────────────────────────────────────────────────────
   saveConfig: boolean;
 
@@ -90,6 +100,10 @@ export interface ConfigForm {
   negateMtu:            boolean;
   negateIpHelper:       boolean;
   negateLoadInterval:   boolean;
+  negateVrf:            boolean;
+  negateOspf:           boolean;
+  negateOspfCost:       boolean;
+  negateIpv6Address:    boolean;
 }
 
 export const DEFAULT_FORM: ConfigForm = {
@@ -146,6 +160,15 @@ export const DEFAULT_FORM: ConfigForm = {
   ipHelper:     '',
   loadInterval: '',
 
+  vrfName:        '',
+  ospfProcess:    '',
+  ospfArea:       '',
+  ospfCost:       '',
+  ospfPriority:   '',
+  ospfNetworkType: 'unchanged',
+  ipv6Address:    '',
+  ipv6Enable:     'unchanged',
+
   saveConfig: false,
 
   negateDescription:    false,
@@ -165,6 +188,10 @@ export const DEFAULT_FORM: ConfigForm = {
   negateMtu:            false,
   negateIpHelper:       false,
   negateLoadInterval:   false,
+  negateVrf:            false,
+  negateOspf:           false,
+  negateOspfCost:       false,
+  negateIpv6Address:    false,
 };
 
 export function generateConfigLines(form: ConfigForm): string[] {
@@ -354,6 +381,37 @@ export function generateConfigLines(form: ConfigForm): string[] {
   } else if (form.loadInterval.trim()) {
     lines.push(`load-interval ${form.loadInterval.trim()}`);
   }
+
+  // ── Routing & VRF ─────────────────────────────────────────────────────────
+  if (form.negateVrf) {
+    lines.push('no vrf forwarding');
+  } else if (form.vrfName.trim()) {
+    lines.push(`vrf forwarding ${form.vrfName.trim()}`);
+  }
+
+  if (form.negateOspf && form.ospfProcess.trim() && form.ospfArea.trim()) {
+    lines.push(`no ip ospf ${form.ospfProcess.trim()} area ${form.ospfArea.trim()}`);
+  } else if (form.ospfProcess.trim() && form.ospfArea.trim()) {
+    lines.push(`ip ospf ${form.ospfProcess.trim()} area ${form.ospfArea.trim()}`);
+  }
+
+  if (form.negateOspfCost) {
+    lines.push('no ip ospf cost');
+  } else if (form.ospfCost.trim()) {
+    lines.push(`ip ospf cost ${form.ospfCost.trim()}`);
+  }
+
+  if (form.ospfPriority.trim()) lines.push(`ip ospf priority ${form.ospfPriority.trim()}`);
+  if (form.ospfNetworkType !== 'unchanged') lines.push(`ip ospf network ${form.ospfNetworkType}`);
+
+  if (form.negateIpv6Address) {
+    lines.push('no ipv6 address');
+  } else if (form.ipv6Address.trim()) {
+    lines.push(`ipv6 address ${form.ipv6Address.trim()}`);
+  }
+
+  if (form.ipv6Enable === 'enabled')  lines.push('ipv6 enable');
+  if (form.ipv6Enable === 'disabled') lines.push('no ipv6 enable');
 
   return lines;
 }
