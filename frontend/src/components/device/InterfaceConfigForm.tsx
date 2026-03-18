@@ -817,10 +817,38 @@ export default function InterfaceConfigForm({ form, onChange }: InterfaceConfigF
               </p>
             </div>
 
-            {/* OSPF */}
+            {/* Routing Protocol selector */}
             <div>
-              <p className="text-xs font-medium text-slate-600 mb-2">OSPF</p>
-              <div className="space-y-3">
+              <Field label="Routing Protocol">
+                <SelectWrapper>
+                  <select
+                    value={form.routingProtocol}
+                    onChange={e => {
+                      const next = e.target.value as ConfigForm['routingProtocol'];
+                      set('routingProtocol', next);
+                      set('ospfProcess', ''); set('ospfArea', ''); set('ospfCost', '');
+                      set('ospfPriority', ''); set('ospfNetworkType', 'unchanged');
+                      set('negateOspf', false); set('negateOspfCost', false);
+                      set('eigrpAs', ''); set('eigrpHelloInterval', ''); set('eigrpHoldTime', '');
+                      set('eigrpBandwidthPct', ''); set('eigrpSummaryAddress', ''); set('eigrpSummaryMask', '');
+                      set('negateEigrpSummary', false);
+                      set('isisTag', ''); set('negateIsis', false);
+                      set('isisCircuitType', 'unchanged'); set('isisMetric', '');
+                    }}
+                    className={selectCls}
+                  >
+                    <option value="none">None</option>
+                    <option value="ospf">OSPF</option>
+                    <option value="eigrp">EIGRP (Classic)</option>
+                    <option value="isis">IS-IS</option>
+                  </select>
+                </SelectWrapper>
+              </Field>
+            </div>
+
+            {/* OSPF fields */}
+            {form.routingProtocol === 'ospf' && (
+              <div className="pl-3 border-l-2 border-blue-100 space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Process ID">
                     <input
@@ -901,7 +929,139 @@ export default function InterfaceConfigForm({ form, onChange }: InterfaceConfigF
                   </Field>
                 </div>
               </div>
-            </div>
+            )}
+
+            {/* EIGRP fields */}
+            {form.routingProtocol === 'eigrp' && (
+              <div className="pl-3 border-l-2 border-blue-100 space-y-3">
+                <p className="text-xs text-slate-400">
+                  EIGRP participation is configured globally via <span className="font-mono">network</span> under{' '}
+                  <span className="font-mono">router eigrp</span>; these fields tune per-interface behavior.
+                </p>
+                <Field label="AS Number (required)">
+                  <input
+                    type="text"
+                    value={form.eigrpAs}
+                    onChange={e => set('eigrpAs', e.target.value)}
+                    placeholder="e.g. 100"
+                    className={inputCls}
+                  />
+                </Field>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <Field label="Hello Interval (sec)">
+                    <input
+                      type="text"
+                      value={form.eigrpHelloInterval}
+                      onChange={e => set('eigrpHelloInterval', e.target.value)}
+                      placeholder="e.g. 5"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Hold Time (sec)">
+                    <input
+                      type="text"
+                      value={form.eigrpHoldTime}
+                      onChange={e => set('eigrpHoldTime', e.target.value)}
+                      placeholder="e.g. 15"
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="Bandwidth Percent (%)">
+                    <input
+                      type="text"
+                      value={form.eigrpBandwidthPct}
+                      onChange={e => set('eigrpBandwidthPct', e.target.value)}
+                      placeholder="e.g. 50"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <Field label="Summary Address / Mask">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={form.eigrpSummaryAddress}
+                      onChange={e => set('eigrpSummaryAddress', e.target.value)}
+                      disabled={form.negateEigrpSummary}
+                      placeholder="e.g. 192.168.0.0"
+                      className={`${inputCls} ${form.negateEigrpSummary ? 'opacity-40' : ''}`}
+                    />
+                    <input
+                      type="text"
+                      value={form.eigrpSummaryMask}
+                      onChange={e => set('eigrpSummaryMask', e.target.value)}
+                      disabled={form.negateEigrpSummary}
+                      placeholder="e.g. 255.255.0.0"
+                      className={`${inputCls} ${form.negateEigrpSummary ? 'opacity-40' : ''}`}
+                    />
+                    <NoButton
+                      active={form.negateEigrpSummary}
+                      onToggle={() => {
+                        set('negateEigrpSummary', !form.negateEigrpSummary);
+                        if (!form.negateEigrpSummary) { set('eigrpSummaryAddress', ''); set('eigrpSummaryMask', ''); }
+                      }}
+                      title="Send 'no ip summary-address eigrp <as> <addr> <mask>'"
+                    />
+                  </div>
+                </Field>
+              </div>
+            )}
+
+            {/* IS-IS fields */}
+            {form.routingProtocol === 'isis' && (
+              <div className="pl-3 border-l-2 border-blue-100 space-y-3">
+                <Field label="Tag (optional)">
+                  <input
+                    type="text"
+                    value={form.isisTag}
+                    onChange={e => set('isisTag', e.target.value)}
+                    disabled={form.negateIsis}
+                    placeholder="leave blank for tagless"
+                    className={`${inputCls} ${form.negateIsis ? 'opacity-40' : ''}`}
+                  />
+                </Field>
+                <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={form.negateIsis}
+                    onChange={e => set('negateIsis', e.target.checked)}
+                    className="w-4 h-4 accent-red-500"
+                  />
+                  <span className="text-slate-700">
+                    Remove IS-IS from interface (<span className="font-mono text-xs">no ip router isis</span>)
+                  </span>
+                </label>
+                <p className="text-xs text-slate-400">
+                  <span className="font-mono">ip router isis</span> is emitted automatically when IS-IS is selected
+                  and Remove is not checked.
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <Field label="Circuit Type">
+                    <SelectWrapper>
+                      <select
+                        value={form.isisCircuitType}
+                        onChange={e => set('isisCircuitType', e.target.value as ConfigForm['isisCircuitType'])}
+                        className={selectCls}
+                      >
+                        <option value="unchanged">Unchanged</option>
+                        <option value="level-1">Level-1</option>
+                        <option value="level-1-2">Level-1-2 (default)</option>
+                        <option value="level-2-only">Level-2-Only</option>
+                      </select>
+                    </SelectWrapper>
+                  </Field>
+                  <Field label="Metric">
+                    <input
+                      type="text"
+                      value={form.isisMetric}
+                      onChange={e => set('isisMetric', e.target.value)}
+                      placeholder="e.g. 10"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+              </div>
+            )}
 
             {/* IPv6 */}
             <div>

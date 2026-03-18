@@ -70,12 +70,26 @@ export interface ConfigForm {
   loadInterval: string;
 
   // ── Routing & VRF ────────────────────────────────────────────────────────
-  vrfName:        string;
+  vrfName:         string;
+  routingProtocol: 'none' | 'ospf' | 'eigrp' | 'isis';
+  // OSPF
   ospfProcess:    string;
   ospfArea:       string;
   ospfCost:       string;
   ospfPriority:   string;
   ospfNetworkType: 'unchanged' | 'broadcast' | 'non-broadcast' | 'point-to-point' | 'point-to-multipoint';
+  // EIGRP
+  eigrpAs:             string;
+  eigrpHelloInterval:  string;
+  eigrpHoldTime:       string;
+  eigrpBandwidthPct:   string;
+  eigrpSummaryAddress: string;
+  eigrpSummaryMask:    string;
+  // IS-IS
+  isisTag:         string;
+  isisCircuitType: 'unchanged' | 'level-1' | 'level-1-2' | 'level-2-only';
+  isisMetric:      string;
+  // IPv6
   ipv6Address:    string;
   ipv6Enable:     'unchanged' | 'enabled' | 'disabled';
 
@@ -103,6 +117,8 @@ export interface ConfigForm {
   negateVrf:            boolean;
   negateOspf:           boolean;
   negateOspfCost:       boolean;
+  negateEigrpSummary:   boolean;
+  negateIsis:           boolean;
   negateIpv6Address:    boolean;
 }
 
@@ -160,12 +176,22 @@ export const DEFAULT_FORM: ConfigForm = {
   ipHelper:     '',
   loadInterval: '',
 
-  vrfName:        '',
+  vrfName:         '',
+  routingProtocol: 'none',
   ospfProcess:    '',
   ospfArea:       '',
   ospfCost:       '',
   ospfPriority:   '',
   ospfNetworkType: 'unchanged',
+  eigrpAs:             '',
+  eigrpHelloInterval:  '',
+  eigrpHoldTime:       '',
+  eigrpBandwidthPct:   '',
+  eigrpSummaryAddress: '',
+  eigrpSummaryMask:    '',
+  isisTag:         '',
+  isisCircuitType: 'unchanged',
+  isisMetric:      '',
   ipv6Address:    '',
   ipv6Enable:     'unchanged',
 
@@ -191,6 +217,8 @@ export const DEFAULT_FORM: ConfigForm = {
   negateVrf:            false,
   negateOspf:           false,
   negateOspfCost:       false,
+  negateEigrpSummary:   false,
+  negateIsis:           false,
   negateIpv6Address:    false,
 };
 
@@ -389,20 +417,48 @@ export function generateConfigLines(form: ConfigForm): string[] {
     lines.push(`vrf forwarding ${form.vrfName.trim()}`);
   }
 
-  if (form.negateOspf && form.ospfProcess.trim() && form.ospfArea.trim()) {
-    lines.push(`no ip ospf ${form.ospfProcess.trim()} area ${form.ospfArea.trim()}`);
-  } else if (form.ospfProcess.trim() && form.ospfArea.trim()) {
-    lines.push(`ip ospf ${form.ospfProcess.trim()} area ${form.ospfArea.trim()}`);
+  if (form.routingProtocol === 'ospf') {
+    if (form.negateOspf && form.ospfProcess.trim() && form.ospfArea.trim()) {
+      lines.push(`no ip ospf ${form.ospfProcess.trim()} area ${form.ospfArea.trim()}`);
+    } else if (form.ospfProcess.trim() && form.ospfArea.trim()) {
+      lines.push(`ip ospf ${form.ospfProcess.trim()} area ${form.ospfArea.trim()}`);
+    }
+    if (form.negateOspfCost) {
+      lines.push('no ip ospf cost');
+    } else if (form.ospfCost.trim()) {
+      lines.push(`ip ospf cost ${form.ospfCost.trim()}`);
+    }
+    if (form.ospfPriority.trim()) lines.push(`ip ospf priority ${form.ospfPriority.trim()}`);
+    if (form.ospfNetworkType !== 'unchanged') lines.push(`ip ospf network ${form.ospfNetworkType}`);
   }
 
-  if (form.negateOspfCost) {
-    lines.push('no ip ospf cost');
-  } else if (form.ospfCost.trim()) {
-    lines.push(`ip ospf cost ${form.ospfCost.trim()}`);
+  if (form.routingProtocol === 'eigrp' && form.eigrpAs.trim()) {
+    const as = form.eigrpAs.trim();
+    if (form.eigrpHelloInterval.trim())
+      lines.push(`ip hello-interval eigrp ${as} ${form.eigrpHelloInterval.trim()}`);
+    if (form.eigrpHoldTime.trim())
+      lines.push(`ip hold-time eigrp ${as} ${form.eigrpHoldTime.trim()}`);
+    if (form.eigrpBandwidthPct.trim())
+      lines.push(`ip bandwidth-percent eigrp ${as} ${form.eigrpBandwidthPct.trim()}`);
+    if (form.negateEigrpSummary && form.eigrpSummaryAddress.trim() && form.eigrpSummaryMask.trim()) {
+      lines.push(`no ip summary-address eigrp ${as} ${form.eigrpSummaryAddress.trim()} ${form.eigrpSummaryMask.trim()}`);
+    } else if (form.eigrpSummaryAddress.trim() && form.eigrpSummaryMask.trim()) {
+      lines.push(`ip summary-address eigrp ${as} ${form.eigrpSummaryAddress.trim()} ${form.eigrpSummaryMask.trim()}`);
+    }
   }
 
-  if (form.ospfPriority.trim()) lines.push(`ip ospf priority ${form.ospfPriority.trim()}`);
-  if (form.ospfNetworkType !== 'unchanged') lines.push(`ip ospf network ${form.ospfNetworkType}`);
+  if (form.routingProtocol === 'isis') {
+    const tag = form.isisTag.trim();
+    if (form.negateIsis) {
+      lines.push(tag ? `no ip router isis ${tag}` : 'no ip router isis');
+    } else {
+      lines.push(tag ? `ip router isis ${tag}` : 'ip router isis');
+    }
+    if (form.isisCircuitType !== 'unchanged')
+      lines.push(`isis circuit-type ${form.isisCircuitType}`);
+    if (form.isisMetric.trim())
+      lines.push(`isis metric ${form.isisMetric.trim()}`);
+  }
 
   if (form.negateIpv6Address) {
     lines.push('no ipv6 address');
