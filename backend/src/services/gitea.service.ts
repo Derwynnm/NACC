@@ -204,6 +204,27 @@ class GiteaService {
       hasChanges: changes.length > 0,
     };
   }
+
+  /**
+   * Commit arbitrary text content to Gitea (used for field agent session logs).
+   * Creates the file if it doesn't exist; updates it if it does (e.g. reconnect to same path).
+   * Path is relative to the repo root, e.g. "field-agent-sessions/2025-01-15/agent-xyz.log"
+   */
+  async commitLog(path: string, content: string, message: string): Promise<void> {
+    const url = `${this.baseUrl}/api/v1/repos/${this.repo}/contents/${path}`;
+    const b64 = Buffer.from(content).toString('base64');
+
+    // Check if file already exists to get its SHA (required for updates)
+    const existing = await axios.get(url, {
+      headers: this.headers(),
+      params: { token: this.token },
+    }).catch(() => null);
+
+    const sha = existing?.data?.sha;
+    const body = { message, content: b64, ...(sha ? { sha } : {}) };
+
+    await axios[sha ? 'put' : 'post'](url, body, { headers: this.headers() });
+  }
 }
 
 export const giteaService = new GiteaService();

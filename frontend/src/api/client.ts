@@ -413,3 +413,42 @@ export function useHealthCheck() {
     },
   });
 }
+
+// ── Field Agent ───────────────────────────────────────────────────────────────
+
+export interface AgentSessionSummary {
+  agentId:     string;
+  techName:    string;
+  serialPort:  string;
+  baudRate:    number;
+  connectedAt: string;
+}
+
+export function useAgentSessions() {
+  return useQuery({
+    queryKey: ['agentSessions'],
+    queryFn: async () => {
+      const { data } = await api.get<ApiResponse<AgentSessionSummary[]>>('/agent/sessions');
+      return data.data;
+    },
+    refetchInterval: 10_000, // poll every 10s as a fallback behind WebSocket updates
+  });
+}
+
+export function usePushDay0Config() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ agentId, lines, delayMs = 200 }: {
+      agentId: string;
+      lines: string[];
+      delayMs?: number;
+    }) => {
+      const { data } = await api.post<ApiResponse<{ lineCount: number; agentId: string }>>(
+        `/agent/sessions/${agentId}/push`,
+        { lines, delayMs },
+      );
+      return data.data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['agentSessions'] }),
+  });
+}

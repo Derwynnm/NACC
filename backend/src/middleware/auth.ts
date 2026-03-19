@@ -193,6 +193,21 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
 }
 
 /**
+ * Validate a raw token string (used by Socket.io namespace middleware
+ * where we don't have an Express Request object).
+ * Returns the username if the token is valid and unexpired, null otherwise.
+ */
+export function validateToken(token: string): string | null {
+  const session = sessions.get(token);
+  if (!session) return null;
+  if (session.expiresAt < new Date()) {
+    sessions.delete(token);
+    return null;
+  }
+  return session.username;
+}
+
+/**
  * Optional auth - doesn't fail if not authenticated
  */
 export function optionalAuth(req: Request, res: Response, next: NextFunction) {

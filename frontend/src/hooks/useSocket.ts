@@ -1,10 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { useQueryClient } from '@tanstack/react-query';
+import { useUIStore } from '../store/uiStore';
+import type { AgentSessionInfo } from '../store/uiStore';
 
 export function useSocket() {
   const socketRef = useRef<Socket | null>(null);
   const queryClient = useQueryClient();
+  const addAgentSession    = useUIStore(s => s.addAgentSession);
+  const removeAgentSession = useUIStore(s => s.removeAgentSession);
 
   useEffect(() => {
     const socket = io('/', {
@@ -31,6 +35,19 @@ export function useSocket() {
       queryClient.invalidateQueries({ queryKey: ['swRecentEvents'] });
     });
 
+    // ── Field Agent events ─────────────────────────────────────────────────
+    socket.on('agent:session-new', (session: AgentSessionInfo) => {
+      console.log('[Agent] New session:', session.agentId, session.techName);
+      addAgentSession(session);
+      queryClient.invalidateQueries({ queryKey: ['agentSessions'] });
+    });
+
+    socket.on('agent:session-end', ({ agentId }: { agentId: string }) => {
+      console.log('[Agent] Session ended:', agentId);
+      removeAgentSession(agentId);
+      queryClient.invalidateQueries({ queryKey: ['agentSessions'] });
+    });
+
     socket.on('disconnect', () => {
       console.log('[WebSocket] Disconnected');
     });
@@ -38,7 +55,7 @@ export function useSocket() {
     return () => {
       socket.disconnect();
     };
-  }, [queryClient]);
+  }, [queryClient, addAgentSession, removeAgentSession]);
 
   return socketRef.current;
 }

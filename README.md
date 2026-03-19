@@ -12,6 +12,7 @@ A full-stack web application for managing Cisco Catalyst 9300/9200 switches acro
 - **Bulk Configuration Push** — Push the same interface config to every checked device in a site or category in parallel; per-device job status table with real-time polling
 - **Restore from Backup** — Diff-based restore: compares the last two Gitea commits for a device's `.cfg`, generates inverse IOS commands, requires admin password before applying
 - **Tabbed Show Output** — Structured tables for interfaces, VLANs, PoE, and a version card; raw fallback for unrecognized output; one tab per command type
+- **Field Agent (Day 0)** — Console bridging system for provisioning switches before they have an IP; run `nacc-agent.py` on a field tech's laptop with a console cable, see the serial console in the browser, and push Day 0 configs over the pipe — complete session logs committed to Gitea for audit
 - **Read-Only Automation** — Trigger Python show scripts and config backup from the UI with live output — SSH directly to devices via Netmiko
 - **Real-Time Updates** — WebSocket-powered status changes pushed to the browser instantly
 - **Configuration Backup** — Back up running configs to Gitea for version control
@@ -129,6 +130,36 @@ Copy `.env.example` to `.env` and configure:
 | POST | `/api/automation/config-push-bulk` | Push config to multiple devices in parallel |
 | GET | `/api/automation/restore-preview/:id` | Diff between last two Gitea backups (read-only) |
 | POST | `/api/automation/restore` | Apply inverse commands to restore previous config |
+| GET | `/api/agent/sessions` | List active Field Agent sessions |
+| POST | `/api/agent/sessions/:id/push` | Push config lines through an agent session's serial port |
+| GET | `/api/agent/sessions/:id/log` | Replay buffered console output for a session |
+
+## Field Agent
+
+Allows provisioning a Cisco Catalyst switch over a USB-to-serial console cable before it has a network IP.
+
+**Architecture:**
+```
+[Switch] --console-- [Field Tech Laptop: nacc-agent.py] --WebSocket--> [NACC Backend] <-- [Browser UI]
+```
+
+**Field tech setup (one-time):**
+```bash
+pip install -r scripts/python/requirements-agent.txt
+```
+
+**Run on site:**
+```bash
+python scripts/python/nacc-agent.py \
+  --port /dev/ttyUSB0 \        # or COM3 on Windows
+  --url https://nacc.example.org \
+  --token <your-nacc-auth-token> \
+  --tech "Technician Name"
+```
+
+Once connected, the tech's session appears in the **Field Agent** panel (click the `⚡ Field Agent` link at the bottom of the left nav). Engineers can type directly in the xterm.js terminal and push Day 0 config lines from the UI.
+
+**Session logs** are automatically committed to Gitea at `field-agent-sessions/YYYY-MM-DD/<session-id>.log` when the agent disconnects.
 
 ## Automation Scripts
 
@@ -145,6 +176,7 @@ All configuration writes (config push, restore) go through Ansible `ios_config` 
 | `show_power_inline.py` | `show_power_inline` | PoE power status |
 | `backup_config.py` | `backup_config` | Backup running config to Gitea via API |
 | `backup_all.py` | `backup_all` | Bulk backup — all NetBox devices in parallel via `BACKUP_MAX_WORKERS` threads |
+| `nacc-agent.py` | _(standalone)_ | Field Agent — bridges serial console to NACC backend over WebSocket |
 
 ## Project Structure
 
@@ -166,6 +198,10 @@ NACC/
 │   └── src/
 │       ├── api/client.ts       # Axios client + React Query hooks
 │       ├── components/
+│       │   ├── agent/
+│       │   │   ├── ConsoleTerminal.tsx  # xterm.js terminal wired to agent WebSocket
+│       │   │   ├── AgentSessionList.tsx # Active session list with live session badges
+│       │   │   └── FieldAgentPage.tsx  # Day 0 provisioning page (sessions + terminal + push)
 │       │   ├── device/
 │       │   │   ├── CommandTabs.tsx         # Tabbed structured show output
 │       │   │   ├── configUtils.ts          # Shared ConfigForm + generateConfigLines()
@@ -179,8 +215,8 @@ NACC/
 │       │   │   └── GroupConfigView.tsx  # Site/category bulk config push view
 │       │   └── navigation/
 │       │       └── SiteTree.tsx         # Clickable site + category nav tree
-│       ├── hooks/useSocket.ts  # WebSocket connection
-│       ├── store/uiStore.ts    # UI state (selectedDevice/Site/Category)
+│       ├── hooks/useSocket.ts  # WebSocket connection (device status + agent events)
+│       ├── store/uiStore.ts    # UI state (selectedDevice/Site/Category/FieldAgent)
 │       └── types/              # TypeScript types
 ├── ansible/                    # Ansible playbooks (configuration writes)
 │   ├── playbooks/
@@ -189,6 +225,8 @@ NACC/
 │   └── group_vars/
 ├── scripts/
 │   └── python/                 # Python show/backup scripts (read-only, Netmiko)
+│       ├── nacc-agent.py           # Field Agent — console bridge (standalone)
+│       └── requirements-agent.txt  # Agent dependencies (pyserial, python-socketio)
 ├── docker-compose.yml          # Docker Compose config
 ├── .env.example                # Environment template
 └── ARCHITECTURE.md             # Detailed architecture docs

@@ -12,7 +12,7 @@
 import { useState } from 'react';
 import {
   ChevronRight, ChevronDown, Building2, Server, Search,
-  GraduationCap, BookOpen, School,
+  GraduationCap, BookOpen, School, PlugZap,
 } from 'lucide-react';
 import { useSites, useDevices, useSWBulkHealth } from '../../api/client';
 import { useUIStore } from '../../store/uiStore';
@@ -95,8 +95,9 @@ export default function SiteTree() {
   const { data: bulkHealth } = useSWBulkHealth();
 
   const {
-    selectedDeviceId, selectedSiteId, selectedCategory,
+    selectedDeviceId, selectedSiteId, selectedCategory, showFieldAgent,
     expandedSites, toggleSiteExpanded, selectDevice, selectSite, selectCategory, expandSite,
+    selectFieldAgent, agentSessions,
   } = useUIStore();
 
   const toggleCategory = (cat: string) =>
@@ -372,17 +373,38 @@ export default function SiteTree() {
       </div>
 
       {/* ── Footer ─────────────────────────────────────────── */}
-      <div className="px-3 py-2.5 flex items-center justify-between"
-        style={{ borderTop: '1px solid rgba(51,65,85,0.6)' }}>
-        <span className="text-xs text-slate-500">{totalSites} sites · {totalDevices} devices</span>
-        {hasStatusFilter && (
+      <div style={{ borderTop: '1px solid rgba(51,65,85,0.6)' }}>
+        {/* Field Agent nav link */}
+        <div className="px-2 pt-2 pb-1">
           <button
-            onClick={() => setActiveStatusFilters(new Set())}
-            className="text-xs text-slate-500 hover:text-slate-300 transition-colors"
+            onClick={selectFieldAgent}
+            className={`flex items-center gap-2 px-2 py-1.5 rounded w-full text-left transition-colors ${
+              showFieldAgent
+                ? 'text-blue-300 bg-blue-900/30'
+                : 'text-slate-500 hover:text-slate-300 hover:bg-slate-800/40'
+            }`}
           >
-            Clear filters
+            <PlugZap className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="text-xs font-medium">Field Agent</span>
+            {agentSessions.length > 0 && (
+              <span className="ml-auto bg-emerald-600 text-white text-xs rounded-full px-1.5 py-0.5 leading-none">
+                {agentSessions.length}
+              </span>
+            )}
           </button>
-        )}
+        </div>
+
+        <div className="px-3 pb-2.5 flex items-center justify-between">
+          <span className="text-xs text-slate-500">{totalSites} sites · {totalDevices} devices</span>
+          {hasStatusFilter && (
+            <button
+              onClick={() => setActiveStatusFilters(new Set())}
+              className="text-xs text-slate-500 hover:text-slate-300 transition-colors"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

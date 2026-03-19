@@ -78,6 +78,7 @@ class NetBoxService {
           site_id: params?.site_id,
           role: params?.role,
           status: params?.status,
+          cf_automation_enabled: true,
         },
       });
       return response.data.results;
@@ -95,6 +96,7 @@ class NetBoxService {
             site_id: params?.site_id,
             role: role,
             status: params?.status || 'active', // Only active devices
+            cf_automation_enabled: true,
           },
         });
         allDevices.push(...response.data.results);

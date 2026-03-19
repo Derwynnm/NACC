@@ -10,6 +10,7 @@ A web application for managing network infrastructure across multiple sites with
 - **Read-Only Automation**: Show commands and config backup via Python/Netmiko
 - **Configuration Push**: Interface config (STP, port security, L2/L3, descriptions, negations) applied via Ansible `ios_config`; single-device or bulk (site/category)
 - **Config Restore**: Diff last two Gitea backups → generate inverse IOS commands → apply via Ansible (password-gated)
+- **Field Agent (Day 0)**: Serial console bridging — `nacc-agent.py` on a field tech's laptop relays console I/O over Socket.io; engineers interact via xterm.js terminal in the browser and push Day 0 config lines through the pipe; session logs committed to Gitea
 
 ---
 
@@ -41,8 +42,9 @@ This separation is enforced in `backend/src/routes/automation.ts`:
 │  │   - Categories   │  │    Overview | Configuration | Restore │  │
 │  │     (clickable)  │  │  selectedSite → GroupConfigView       │  │
 │  │   - Sites        │  │  selectedCategory → GroupConfigView   │  │
-│  │     (clickable)  │  │  none → DashboardOverview             │  │
-│  │   - Devices      │  │                                       │  │
+│  │     (clickable)  │  │  showFieldAgent → FieldAgentPage      │  │
+│  │   - Devices      │  │  none → DashboardOverview             │  │
+│  │   - [FieldAgent] │  │                                       │  │
 │  └──────────────────┘  └───────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────┘
                                 │
@@ -142,10 +144,12 @@ project-root/
 │       │   ├── index.ts          # Route aggregator + dashboard
 │       │   ├── netbox.ts         # NetBox proxy routes
 │       │   ├── solarwinds.ts     # SolarWinds proxy routes
-│       │   └── automation.ts     # Automation routes + in-memory job store
+│       │   ├── automation.ts     # Automation routes + in-memory job store
+│       │   └── agent.ts          # Field Agent REST routes (session list, push, log)
 │       ├── services/
+│       │   ├── agent.service.ts        # Field Agent session store (in-memory)
 │       │   ├── ansible.service.ts      # Ansible execution (config writes)
-│       │   ├── gitea.service.ts        # Gitea REST client (commit history, diff, restore)
+│       │   ├── gitea.service.ts        # Gitea REST client (commit history, diff, restore, log commit)
 │       │   ├── netbox.service.ts       # NetBox REST API client
 │       │   ├── python.service.ts       # Python script runner (read-only)
 │       │   ├── solarwinds.service.ts   # SWIS REST API client
@@ -164,13 +168,17 @@ project-root/
 │       ├── api/
 │       │   └── client.ts         # Axios client + React Query hooks
 │       ├── components/
+│       │   ├── agent/
+│       │   │   ├── ConsoleTerminal.tsx   # xterm.js terminal (serial output + keyboard relay)
+│       │   │   ├── AgentSessionList.tsx  # Live session list with connect instructions
+│       │   │   └── FieldAgentPage.tsx   # Day 0 provisioning page
 │       │   ├── auth/
 │       │   │   └── LoginPage.tsx
 │       │   ├── dashboard/
 │       │   │   ├── DashboardOverview.tsx
 │       │   │   └── JobHistory.tsx
 │       │   ├── navigation/
-│       │   │   ├── SiteTree.tsx          # Clickable category/site/device tree
+│       │   │   ├── SiteTree.tsx          # Clickable category/site/device tree + Field Agent link
 │       │   │   └── StatusIndicator.tsx
 │       │   ├── device/
 │       │   │   ├── CommandTabs.tsx          # Tabbed structured show output
@@ -187,11 +195,11 @@ project-root/
 │       │       ├── EventLogViewer.tsx
 │       │       └── LogEntryRow.tsx
 │       ├── hooks/
-│       │   └── useSocket.ts              # WebSocket connection
+│       │   └── useSocket.ts              # WebSocket: device status + agent session events
 │       ├── store/
 │       │   ├── authStore.ts
 │       │   ├── commandStore.ts
-│       │   └── uiStore.ts                # selectedDevice/Site/Category state
+│       │   └── uiStore.ts                # selectedDevice/Site/Category/FieldAgent + agentSessions
 │       └── types/
 │           └── index.ts
 │
@@ -211,7 +219,9 @@ project-root/
 │       └── config_push.yml           # WRITE — ios_config push and restore
 │
 ├── scripts/
-│   ├── python/                   # Python show/backup scripts (read-only)
+│   ├── python/                   # Python scripts
+│   │   ├── nacc-agent.py             # Field Agent — serial console bridge (standalone)
+│   │   └── requirements-agent.txt    # Agent pip dependencies
 │   ├── setup-linux.sh            # Linux development environment setup
 │   ├── start-dev.sh              # Start dev servers
 │   └── mount-modules.sh          # VirtualBox mount helper
@@ -260,6 +270,31 @@ GET  /api/automation/interfaces/:deviceId   # Live interface list from device (5
 GET  /api/automation/restore-preview/:id    # Diff between last two Gitea backups (read-only)
 POST /api/automation/restore                # Apply inverse commands to restore previous config
 ```
+
+### Field Agent
+```
+GET  /api/agent/sessions              # List active agent sessions
+POST /api/agent/sessions/:id/push     # Push config lines through agent's serial port
+GET  /api/agent/sessions/:id/log      # Replay buffered console output for a session
+```
+
+### Socket.io Events (real-time)
+
+All events flow over the main `/` namespace unless noted. The `/agent` namespace is used exclusively for Python agent connections.
+
+| Direction | Event | Payload | Description |
+|---|---|---|---|
+| Backend → Frontend | `device:status-change` | `{ deviceIp, deviceName, previousStatus, currentStatus }` | Device status changed |
+| Backend → Frontend | `device:critical` | `{ deviceIp, deviceName, status }` | Device went down |
+| Backend → Frontend | `agent:session-new` | `AgentSession` | New field agent connected |
+| Backend → Frontend | `agent:session-end` | `{ agentId }` | Field agent disconnected |
+| Backend → Frontend | `agent:output` | `{ agentId, data }` | Serial console chunk from agent |
+| Frontend → Backend | `agent:keypress` | `{ agentId, data }` | Browser keystroke → relay to agent |
+| Agent → Backend (`/agent`) | `agent:register` | `{ techName, serialPort, baudRate }` | Agent announces session |
+| Agent → Backend (`/agent`) | `agent:data` | `{ data }` | Serial data from device |
+| Backend → Agent (`/agent`) | `agent:push-line` | `{ line, delayMs }` | Send config line to serial |
+| Backend → Agent (`/agent`) | `agent:push-done` | `{}` | All lines sent |
+| Backend → Agent (`/agent`) | `agent:input` | `{ data }` | Browser keystroke forwarded to serial |
 
 ---
 
@@ -393,6 +428,57 @@ Common sections are always visible; less-used sections start collapsed (click he
 - Negated lines appear red in the config preview
 
 **Multi-interface**: InterfacePicker returns `string[]`. DeviceConfig loops `configPush.mutateAsync` for each interface, collecting separate job IDs.
+
+---
+
+## Field Agent Architecture
+
+### Overview
+
+```
+[Cisco Catalyst] --RS232/USB--> [Field Tech Laptop]
+                                        |
+                                nacc-agent.py (Python)
+                                   pyserial reads serial
+                                   python-socketio client
+                                        |
+                                   /agent namespace
+                                        |
+                               [NACC Backend (:3001)]
+                                  Socket.io /agent NS
+                                  agentService session store
+                                        |
+                               [Browser UI / FieldAgentPage]
+                               xterm.js terminal + push panel
+```
+
+### Session Lifecycle
+
+1. **Tech runs agent**: `python nacc-agent.py --port /dev/ttyUSB0 --url https://nacc... --token <tok>`
+2. **Agent connects** to `/agent` Socket.io namespace with Bearer token in `auth` field
+3. **Auth middleware** validates token against the in-memory session store (same sessions as HTTP auth)
+4. **Agent emits `agent:register`** — backend creates `AgentSession`, emits `agent:session-new` to all browser clients
+5. **Serial data flows**: agent reads serial port → `agent:data` → backend appends to `outputLog` → `agent:output` → all browser xterm terminals
+6. **Engineer types**: browser xterm `onData` → `agent:keypress` → backend → `/agent` namespace → `agent:input` to specific agent socket → serial port
+7. **Day 0 push**: POST `/api/agent/sessions/:id/push` with `{ lines, delayMs }` → backend emits `agent:push-line` per line to agent → agent writes each line to serial with delay
+8. **Disconnect**: agent socket disconnects → session removed → `agent:session-end` to browsers → full output log committed to Gitea
+
+### Gitea Log Path
+
+Session output is committed to: `field-agent-sessions/YYYY-MM-DD/{agentId}.log`
+Uses `giteaService.commitLog()` — same PUT/POST pattern as config backups.
+
+### Python Agent (`scripts/python/nacc-agent.py`)
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--port` | required | Serial port (`/dev/ttyUSB0`, `COM3`) |
+| `--url` | required | NACC backend URL |
+| `--token` | required | NACC auth token |
+| `--baud` | 9600 | Serial baud rate |
+| `--tech` | OS username | Tech name displayed in UI |
+
+Dependencies: `pip install -r scripts/python/requirements-agent.txt`
 
 ---
 

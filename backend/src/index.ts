@@ -15,8 +15,10 @@ import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
 import { config, validateConfig } from './config/env';
 import routes from './routes';
-import { login, logout, getCurrentUser, requireAuth } from './middleware/auth';
+import { login, logout, getCurrentUser, requireAuth, validateToken } from './middleware/auth';
 import { statusMonitorService } from './services/statusMonitor.service';
+import { agentService } from './services/agent.service';
+import { giteaService } from './services/gitea.service';
 
 // Validate configuration on startup
 validateConfig();
@@ -104,8 +106,90 @@ const io = new SocketIOServer(httpServer, {
 
 io.on('connection', (socket) => {
   console.log(`[WebSocket] Client connected: ${socket.id}`);
+
+  // Relay browser keystrokes to the correct agent's serial port
+  socket.on('agent:keypress', ({ agentId, data }: { agentId: string; data: string }) => {
+    const session = agentService.getSession(agentId);
+    if (!session) return;
+    agentNs.to(session.socketId).emit('agent:input', { data });
+  });
+
   socket.on('disconnect', () => {
     console.log(`[WebSocket] Client disconnected: ${socket.id}`);
+  });
+});
+
+// ── Field Agent namespace (/agent) ────────────────────────────────────────────
+// Python nacc-agent.py clients connect here, authenticate via Bearer token in
+// the Socket.io handshake auth field, and bridge a serial console session.
+
+const agentNs = io.of('/agent');
+
+// Inject agentNs into Express requests so agent routes can emit to it
+app.use((req, _res, next) => {
+  (req as any).agentNamespace = agentNs;
+  next();
+});
+
+// Authenticate agent connections using the same in-memory session tokens
+agentNs.use((socket, next) => {
+  const token = socket.handshake.auth?.token as string | undefined;
+  if (!token || !validateToken(token)) {
+    return next(new Error('Unauthorized'));
+  }
+  next();
+});
+
+agentNs.on('connection', (socket) => {
+  let agentId: string | undefined;
+
+  socket.on('agent:register', ({ techName, serialPort, baudRate }:
+    { techName: string; serialPort: string; baudRate: number }) => {
+    agentId = agentService.generateAgentId();
+    const session = {
+      agentId,
+      techName:    techName    || 'Unknown Tech',
+      serialPort:  serialPort  || 'unknown',
+      baudRate:    baudRate    || 9600,
+      socketId:    socket.id,
+      connectedAt: new Date(),
+      outputLog:   [] as string[],
+    };
+    agentService.addSession(session);
+    // Notify all browser clients that a new session is available
+    io.emit('agent:session-new', {
+      agentId:     session.agentId,
+      techName:    session.techName,
+      serialPort:  session.serialPort,
+      baudRate:    session.baudRate,
+      connectedAt: session.connectedAt.toISOString(),
+    });
+    console.log(`[Agent] ${session.techName} connected on ${session.serialPort} (${agentId})`);
+  });
+
+  socket.on('agent:data', ({ data }: { data: string }) => {
+    if (!agentId) return;
+    agentService.appendLog(agentId, data);
+    // Relay serial output to all browser terminals
+    io.emit('agent:output', { agentId, data });
+  });
+
+  socket.on('disconnect', async () => {
+    if (!agentId) return;
+    const session = agentService.removeSession(agentId);
+    io.emit('agent:session-end', { agentId });
+
+    // Commit full session log to Gitea for the audit trail
+    if (session && session.outputLog.length > 0) {
+      const logText = session.outputLog.join('');
+      const date    = new Date().toISOString().slice(0, 10);
+      const path    = `field-agent-sessions/${date}/${agentId}.log`;
+      const message = `Field agent session: ${session.techName} on ${session.serialPort}`;
+      await giteaService.commitLog(path, logText, message).catch(err =>
+        console.error(`[Agent] Failed to commit session log to Gitea: ${err?.message}`)
+      );
+    }
+    console.log(`[Agent] Session ${agentId} disconnected`);
   });
 });
 

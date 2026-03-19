@@ -6,6 +6,7 @@ import { Router, Request, Response } from 'express';
 import netboxRoutes from './netbox';
 import solarwindsRoutes from './solarwinds';
 import automationRoutes from './automation';
+import agentRoutes from './agent';
 import { netboxService } from '../services/netbox.service';
 import { solarwindsService } from '../services/solarwinds.service';
 
@@ -15,6 +16,7 @@ const router = Router();
 router.use('/netbox', netboxRoutes);
 router.use('/solarwinds', solarwindsRoutes);
 router.use('/automation', automationRoutes);
+router.use('/agent', agentRoutes);
 
 /**
  * GET /api/dashboard

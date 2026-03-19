@@ -9,6 +9,7 @@ import SiteTree from './components/navigation/SiteTree';
 import DeviceDetails from './components/device/DeviceDetails';
 import DashboardOverview from './components/dashboard/DashboardOverview';
 import GroupConfigView from './components/site/GroupConfigView';
+import FieldAgentPage from './components/agent/FieldAgentPage';
 import LoginPage from './components/auth/LoginPage';
 
 function App() {
@@ -49,6 +50,7 @@ function MainApp({ username, onLogout }: { username: string | null; onLogout: ()
   const selectedDeviceId = useUIStore((state) => state.selectedDeviceId);
   const selectedSiteId   = useUIStore((state) => state.selectedSiteId);
   const selectedCategory = useUIStore((state) => state.selectedCategory);
+  const showFieldAgent   = useUIStore((state) => state.showFieldAgent);
   const selectDevice = useUIStore((state) => state.selectDevice);
 
   if (healthLoading) {
@@ -116,7 +118,9 @@ function MainApp({ username, onLogout }: { username: string | null; onLogout: ()
       <TwoPanel
         left={<SiteTree />}
         right={
-          selectedDeviceId ? (
+          showFieldAgent ? (
+            <FieldAgentPage />
+          ) : selectedDeviceId ? (
             <DeviceDetails deviceId={selectedDeviceId} />
           ) : selectedSiteId ? (
             <GroupConfigView mode="site" id={selectedSiteId} />

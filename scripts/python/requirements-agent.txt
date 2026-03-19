@@ -1,0 +1,6 @@
+# NACC Field Agent dependencies
+# Install with: pip install -r requirements-agent.txt
+
+pyserial>=3.5
+python-socketio>=5.10
+websocket-client>=1.6
