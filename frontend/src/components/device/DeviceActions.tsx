@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Download, Terminal, Loader2, Zap, Play } from 'lucide-react';
+import { Download, Terminal, Loader2, Zap, Play, Braces } from 'lucide-react';
 import { useRunPlaybook, useBackupConfig, useJob } from '../../api/client';
 import { useCommandStore } from '../../store/commandStore';
 import type { DeviceNode } from '../../types';
@@ -97,6 +97,7 @@ export default function DeviceActions({ device }: DeviceActionsProps) {
           <ActionButton icon={<Play    className="w-4 h-4" />} label="Show VLANs"      description="VLAN config"       onClick={() => handleRunPlaybook('show_vlan')}          disabled={isRunning} />
           <ActionButton icon={<Play    className="w-4 h-4" />} label="Show Running"    description="Full config"       onClick={() => handleRunPlaybook('show_running')}       disabled={isRunning} />
           <ActionButton icon={<Zap     className="w-4 h-4" />} label="Show PoE"        description="Power inline"      onClick={() => handleRunPlaybook('show_power_inline')}  disabled={isRunning} />
+          <ActionButton icon={<Braces   className="w-4 h-4" />} label="Parse Config"    description="pyATS → JSON"      onClick={() => handleRunPlaybook('parse_running_config')} disabled={isRunning} variant="secondary" />
           <ActionButton icon={<Download className="w-4 h-4"/>} label="Backup to Gitea" description="Save config"       onClick={handleBackup}                                  disabled={isRunning} variant="secondary" />
         </div>
 

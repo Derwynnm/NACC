@@ -69,7 +69,8 @@ const PYTHON_COMMANDS = [
   'show_interfaces',
   'show_vlan',
   'show_power_inline',
-  'backup_config', // SSH to device → get running config → push to Gitea API
+  'backup_config',        // SSH to device → get running config → push to Gitea API
+  'parse_running_config', // SSH → running config → pyATS/Genie → structured JSON
 ];
 
 // Commands executed via Ansible playbooks
