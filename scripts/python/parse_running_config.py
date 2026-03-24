@@ -72,13 +72,13 @@ for intf in parse.find_objects(r"^interface"):
 
     def child_val(pattern: str) -> str:
         """Return the first child line matching pattern, stripped of leading whitespace."""
-        matches = intf.re_search_children(pattern)
+        matches = intf.find_child_objects(pattern)
         return matches[0].text.strip() if matches else ""
 
     def child_vals(pattern: str) -> list:
-        return [c.text.strip() for c in intf.re_search_children(pattern)]
+        return [c.text.strip() for c in intf.find_child_objects(pattern)]
 
-    shutdown   = bool(intf.re_search_children(r"^\s+shutdown"))
+    shutdown   = bool(intf.find_child_objects(r"^\s+shutdown"))
     desc       = child_val(r"^\s+description")
     switchport = child_val(r"^\s+switchport mode")
     access_vlan= child_val(r"^\s+switchport access vlan")
@@ -87,7 +87,7 @@ for intf in parse.find_objects(r"^interface"):
     ip_helper  = child_vals(r"^\s+ip helper-address")
     ospf       = child_val(r"^\s+ip ospf")
     spanning   = child_vals(r"^\s+spanning-tree")
-    portfast   = bool(intf.re_search_children(r"spanning-tree portfast"))
+    portfast   = bool(intf.find_child_objects(r"spanning-tree portfast"))
     poe        = child_val(r"^\s+power inline")
     channel    = child_val(r"^\s+channel-group")
     native_vlan= child_val(r"^\s+switchport trunk native vlan")
@@ -116,7 +116,7 @@ result["interfaces"] = interfaces
 vlans = {}
 for vlan in parse.find_objects(r"^vlan \d"):
     vid = vlan.text.split()[-1]
-    name_child = vlan.re_search_children(r"^\s+name")
+    name_child = vlan.find_child_objects(r"^\s+name")
     vlans[vid] = name_child[0].text.strip().replace("name ", "", 1) if name_child else ""
 result["vlans"] = vlans
 
@@ -126,13 +126,13 @@ routing = {}
 # OSPF
 for ospf_block in parse.find_objects(r"^router ospf"):
     pid = ospf_block.text.split()[-1]
-    networks = [c.text.strip() for c in ospf_block.re_search_children(r"^\s+network")]
+    networks = [c.text.strip() for c in ospf_block.find_child_objects(r"^\s+network")]
     routing.setdefault("ospf", {})[pid] = {"networks": networks}
 
 # EIGRP
 for eigrp_block in parse.find_objects(r"^router eigrp"):
     asn = eigrp_block.text.split()[-1]
-    networks = [c.text.strip() for c in eigrp_block.re_search_children(r"^\s+network")]
+    networks = [c.text.strip() for c in eigrp_block.find_child_objects(r"^\s+network")]
     routing.setdefault("eigrp", {})[asn] = {"networks": networks}
 
 # Static routes
