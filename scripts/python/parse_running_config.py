@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """
-parse_running_config.py — Grab running config and parse it to structured JSON using pyATS/Genie.
+parse_running_config.py — Grab running config and parse it to structured JSON via Netmiko + Genie.
 
 Usage:
     python parse_running_config.py <device_ip> [section]
 
-    section (optional): IOS section keyword passed to 'show running-config | section <X>'
-                        e.g.  interface   router ospf   vlan   line   ip access-list
-                        Omit to fetch and parse the full running config.
+    section (optional): IOS section keyword — e.g. interface, router ospf, vlan
+                        Omit to parse the full running config.
 
 Output:
-    Structured JSON to stdout — stderr carries progress messages only.
-    Pipe to a file or jq for inspection:
+    JSON to stdout.  Progress messages go to stderr only.
         python parse_running_config.py 10.0.0.1 | jq .
         python parse_running_config.py 10.0.0.1 > parsed.json
 """
@@ -33,15 +31,8 @@ SECRET   = os.getenv("NETWORK_SECRET")
 
 
 def log(msg: str) -> None:
-    """Write progress to stderr so stdout stays clean JSON."""
     print(f"[*] {msg}", file=sys.stderr, flush=True)
 
-
-def warn(msg: str) -> None:
-    print(f"[!] {msg}", file=sys.stderr, flush=True)
-
-
-# ── Args ──────────────────────────────────────────────────────────────────────
 
 if len(sys.argv) < 2:
     print("Usage: python parse_running_config.py <device_ip> [section]", file=sys.stderr)
@@ -51,9 +42,8 @@ host    = sys.argv[1]
 section = " ".join(sys.argv[2:]) if len(sys.argv) > 2 else None
 command = "show running-config" + (f" | section {section}" if section else "")
 
-# ── 1. Fetch raw config ───────────────────────────────────────────────────────
-
 log(f"Connecting to {host} ...")
+
 with ConnectHandler(
     device_type="cisco_ios",
     host=host,
@@ -62,38 +52,17 @@ with ConnectHandler(
     secret=SECRET,
 ) as conn:
     conn.enable()
-    log(f"Running: {command}")
-    raw_output = conn.send_command(command, read_timeout=60)
 
-log(f"Received {len(raw_output)} bytes of config output.")
+    # use_genie=True tells Netmiko to pass the raw output through Genie's parser
+    # and return a structured dict instead of a string.
+    # Falls back to a raw string if Genie can't parse (e.g. unsupported section filter).
+    log(f"Running: {command}  [Genie parse enabled]")
+    output = conn.send_command(command, use_genie=True, read_timeout=60)
 
-# ── 2. Parse with Genie ───────────────────────────────────────────────────────
-
-log("Parsing with pyATS/Genie ...")
-
-try:
-    import pyats.topology as topo
-
-    # Build a minimal in-memory testbed — no real connection needed, just enough
-    # for Genie to resolve the correct parser for IOS-XE.
-    testbed = topo.loader.load({
-        "devices": {
-            "switch": {
-                "type":        "switch",
-                "os":          "iosxe",
-                "platform":    "cat9k",
-                "connections": {},
-            }
-        }
-    })
-    device = testbed.devices["switch"]
-
-    # parse() with output= skips the SSH call and uses the string we already have.
-    parsed = device.parse("show running-config", output=raw_output)
-    log("Parse successful.")
-    print(json.dumps(parsed, indent=2, default=str))
-
-except Exception as exc:
-    warn(f"Genie parse failed: {exc}")
-    warn("Falling back to raw output wrapped in JSON.")
-    print(json.dumps({"raw": raw_output}, indent=2))
+if isinstance(output, dict):
+    log("Genie parse successful.")
+    print(json.dumps({"success": True, "parsed": output}, indent=2, default=str))
+else:
+    # Genie couldn't parse it — output is the raw string.
+    log("Genie parse failed or returned raw string.")
+    print(json.dumps({"success": False, "raw": output}, indent=2))
