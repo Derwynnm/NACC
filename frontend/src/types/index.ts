@@ -140,6 +140,16 @@ export interface ParsedInterface {
   };
 }
 
+export interface ParsedGlobals {
+  ntp_servers: string[];
+  ntp_source: string;
+  spanning_tree_mode: string;
+  spanning_tree_portfast_default: boolean;
+  spanning_tree_bpduguard_default: boolean;
+  vtp_mode: string;
+  vtp_domain: string;
+}
+
 export interface ParsedConfig {
   hostname: string;
   vlans: ParsedVlan[];
@@ -155,6 +165,24 @@ export interface ParsedConfig {
     buffered: number | null;
     source_interface: string;
   };
+  globals: ParsedGlobals;
+}
+
+export interface GlobalConfigForm {
+  hostname: string;
+  ntpServers: string;          // newline or comma-separated
+  ntpSource: string;
+  snmpLocation: string;
+  snmpContact: string;
+  snmpCommunities: string;     // "PUBLIC RO" one per line
+  loggingHosts: string;        // comma or newline-separated IPs
+  loggingBuffered: string;     // numeric string
+  stpMode: string;
+  stpPortfastDefault: boolean;
+  stpBpduguardDefault: boolean;
+  vtpMode: string;
+  vtpDomain: string;
+  saveConfig: boolean;
 }
 
 export interface PortUpdatePayload {

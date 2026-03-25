@@ -45,9 +45,17 @@ function shortName(name: string): string {
     .replace('FortyGigabitEthernet','Fo');
 }
 
-/** Port port number within stack member (Gi1/0/5 → 5) */
-function portNum(name: string): string {
+/**
+ * Port label within stack member.
+ * For 3-segment names (Gi1/0/1) returns "0/1" (module/port) so uplinks
+ * (Te1/1/1 → "1/1") are visually distinct from access ports (Gi1/0/1 → "0/1").
+ * For 2-segment names returns just the port number.
+ */
+function portLabel(name: string): string {
   const parts = name.split('/');
+  if (parts.length >= 3) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
   return parts[parts.length - 1] ?? name;
 }
 
@@ -111,8 +119,8 @@ function PortTile({ iface, onClick }: PortTileProps) {
       {/* Status dot */}
       <span className={`w-3 h-3 rounded-full ${STATUS_CLASSES[status]} shadow-sm`} />
 
-      {/* Port number */}
-      <span className="text-xs font-bold text-slate-700 leading-none">{portNum(iface.name)}</span>
+      {/* Port label (module/port for 3-segment names, e.g. "0/1" or "1/1") */}
+      <span className="text-[10px] font-bold text-slate-700 leading-none">{portLabel(iface.name)}</span>
 
       {/* Mode badge */}
       <span className={`text-[9px] font-bold px-0.5 rounded ${badge.cls}`}>{badge.label}</span>
@@ -185,12 +193,16 @@ export default function SwitchPanel({ deviceId, deviceName, facilityId: _facilit
   }
   const stackNums = [...stacks.keys()].sort((a, b) => a - b);
 
-  // Sort ports within each stack member by port number
+  // Sort ports within each stack member: module first, then port number
   for (const [, ports] of stacks) {
     ports.sort((a, b) => {
-      const na = parseInt(portNum(a.name), 10) || 0;
-      const nb = parseInt(portNum(b.name), 10) || 0;
-      return na - nb;
+      const pa = a.name.split('/');
+      const pb = b.name.split('/');
+      const modA = parseInt(pa[pa.length - 2] ?? '0', 10);
+      const modB = parseInt(pb[pb.length - 2] ?? '0', 10);
+      const portA = parseInt(pa[pa.length - 1] ?? '0', 10);
+      const portB = parseInt(pb[pb.length - 1] ?? '0', 10);
+      return modA !== modB ? modA - modB : portA - portB;
     });
   }
 

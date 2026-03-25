@@ -461,6 +461,32 @@ export function usePortUpdate() {
   });
 }
 
+// Push global (device-level) configuration
+export function useGlobalConfigPush() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      deviceId,
+      payload,
+    }: {
+      deviceId: number;
+      payload: Record<string, unknown>;
+    }) => {
+      const { data } = await api.post<ApiResponse<AutomationJob>>(
+        `/automation/global-config/${deviceId}`,
+        payload,
+        { timeout: 180_000 }
+      );
+      return data.data;
+    },
+    onSuccess: (_data, { deviceId }) => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['parsedConfig', deviceId] });
+      queryClient.invalidateQueries({ queryKey: ['drift', deviceId] });
+    },
+  });
+}
+
 // ── Drift detection ───────────────────────────────────────────────────────────
 
 export function useDrift(deviceId: number | null) {

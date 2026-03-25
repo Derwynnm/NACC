@@ -12,10 +12,10 @@ import StatusIndicator from '../navigation/StatusIndicator';
 import EventLogViewer from '../analytics/EventLogViewer';
 import CommandTabs from './CommandTabs';
 import DeviceActions from './DeviceActions';
-import DeviceConfig from './DeviceConfig';
 import RestoreBackup from './RestoreBackup';
 import SwitchPanel from './SwitchPanel';
 import DriftBanner from './DriftBanner';
+import GlobalConfig from './GlobalConfig';
 
 interface DeviceDetailsProps {
   deviceId: number;
@@ -124,9 +124,6 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
         </div>
       </div>
 
-      {/* ── Drift Banner ────────────────────────────────────── */}
-      <DriftBanner deviceId={safeDeviceId} />
-
       {/* ── Tab Bar ────────────────────────────────────────── */}
       <div className="flex gap-1 border-b border-slate-200">
         {(['overview', 'configuration', 'restore', 'switch-panel'] as DeviceTab[]).map((tab) => (
@@ -153,7 +150,10 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
         </>
       )}
       {activeTab === 'configuration' && (
-        <DeviceConfig deviceId={safeDeviceId} deviceIp={ipAddress} deviceName={deviceName} />
+        <>
+          <DriftBanner deviceId={safeDeviceId} />
+          <GlobalConfig deviceId={safeDeviceId} deviceName={deviceName} />
+        </>
       )}
       {activeTab === 'restore' && (
         <RestoreBackup deviceId={safeDeviceId} deviceName={deviceName} />

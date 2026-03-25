@@ -109,6 +109,7 @@ def _parse_interfaces(parse) -> list[dict]:
         elif _child_text(obj, r"^\s*no switchport"):
             mode = "routed"
         elif _child_text(obj, r"^\s*ip address"):
+            # Catches: ip address <x> <mask>, ip address dhcp, ip address negotiated
             mode = "routed"
         else:
             mode = "unknown"
@@ -124,7 +125,8 @@ def _parse_interfaces(parse) -> list[dict]:
         trunk_native_str = _child_val(obj, r"^\s*switchport trunk native vlan\s+(\d+)")
         trunk_native_vlan = int(trunk_native_str) if trunk_native_str else None
 
-        # IP address (for L3 interfaces)
+        # IP address (for L3 interfaces) — use presence-only check so 'ip address dhcp'
+        # and 'ip address negotiated' also classify as routed, not unknown.
         ip_address = _child_val(obj, r"^\s*ip address\s+(\S+\s+\S+)")
 
         # Port security
@@ -208,6 +210,56 @@ def _parse_logging(parse) -> dict:
     return {"hosts": hosts, "buffered": buffered, "source_interface": source_interface}
 
 
+def _parse_globals(parse) -> dict:
+    """Parse global (device-level) settings: NTP, STP, VTP."""
+    ntp_servers: list[str] = []
+    for obj in parse.find_objects(r"^ntp server "):
+        m = re.match(r"ntp server\s+(\S+)", obj.text.strip(), re.IGNORECASE)
+        if m:
+            ntp_servers.append(m.group(1))
+
+    ntp_source_objs = parse.find_objects(r"^ntp source")
+    ntp_source = ""
+    if ntp_source_objs:
+        m = re.match(r"ntp source\s+(.+)", ntp_source_objs[0].text.strip(), re.IGNORECASE)
+        if m:
+            ntp_source = m.group(1).strip()
+
+    stp_mode_objs = parse.find_objects(r"^spanning-tree mode")
+    stp_mode = ""
+    if stp_mode_objs:
+        m = re.match(r"spanning-tree mode\s+(\S+)", stp_mode_objs[0].text.strip(), re.IGNORECASE)
+        if m:
+            stp_mode = m.group(1)
+
+    stp_portfast_default = bool(parse.find_objects(r"^spanning-tree portfast default"))
+    stp_bpduguard_default = bool(parse.find_objects(r"^spanning-tree portfast bpduguard default"))
+
+    vtp_mode_objs = parse.find_objects(r"^vtp mode")
+    vtp_mode = ""
+    if vtp_mode_objs:
+        m = re.match(r"vtp mode\s+(\S+)", vtp_mode_objs[0].text.strip(), re.IGNORECASE)
+        if m:
+            vtp_mode = m.group(1)
+
+    vtp_domain_objs = parse.find_objects(r"^vtp domain")
+    vtp_domain = ""
+    if vtp_domain_objs:
+        m = re.match(r"vtp domain\s+(.+)", vtp_domain_objs[0].text.strip(), re.IGNORECASE)
+        if m:
+            vtp_domain = m.group(1).strip()
+
+    return {
+        "ntp_servers": ntp_servers,
+        "ntp_source": ntp_source,
+        "spanning_tree_mode": stp_mode,
+        "spanning_tree_portfast_default": stp_portfast_default,
+        "spanning_tree_bpduguard_default": stp_bpduguard_default,
+        "vtp_mode": vtp_mode,
+        "vtp_domain": vtp_domain,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
@@ -229,6 +281,7 @@ def parse_config(config_text: str) -> dict:
         "interfaces": _parse_interfaces(parse),
         "snmp": _parse_snmp(parse),
         "logging": _parse_logging(parse),
+        "globals": _parse_globals(parse),
     }
 
 

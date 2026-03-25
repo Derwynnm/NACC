@@ -1423,6 +1423,134 @@ router.get('/drift/:deviceId', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Build an array of global IOS config lines from a GlobalConfig push payload.
+ * Only includes lines for fields that are explicitly provided (not undefined/null).
+ */
+function buildGlobalConfigLines(body: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+
+  if (typeof body.hostname === 'string' && body.hostname.trim())
+    lines.push(`hostname ${body.hostname.trim()}`);
+
+  if (Array.isArray(body.ntpServers)) {
+    for (const s of body.ntpServers as string[]) {
+      if (s.trim()) lines.push(`ntp server ${s.trim()}`);
+    }
+  }
+  if (typeof body.ntpSource === 'string' && body.ntpSource.trim())
+    lines.push(`ntp source ${body.ntpSource.trim()}`);
+
+  if (typeof body.snmpLocation === 'string' && body.snmpLocation.trim())
+    lines.push(`snmp-server location ${body.snmpLocation.trim()}`);
+  if (typeof body.snmpContact === 'string' && body.snmpContact.trim())
+    lines.push(`snmp-server contact ${body.snmpContact.trim()}`);
+  if (Array.isArray(body.snmpCommunities)) {
+    for (const c of body.snmpCommunities as Array<{ name: string; permission: string }>) {
+      if (c.name?.trim()) lines.push(`snmp-server community ${c.name.trim()} ${c.permission || 'RO'}`);
+    }
+  }
+
+  if (Array.isArray(body.loggingHosts)) {
+    for (const h of body.loggingHosts as string[]) {
+      if (h.trim()) lines.push(`logging host ${h.trim()}`);
+    }
+  }
+  if (typeof body.loggingBuffered === 'number' && body.loggingBuffered > 0)
+    lines.push(`logging buffered ${body.loggingBuffered}`);
+
+  if (typeof body.stpMode === 'string' && body.stpMode.trim())
+    lines.push(`spanning-tree mode ${body.stpMode.trim()}`);
+  if (body.stpPortfastDefault === true)
+    lines.push('spanning-tree portfast default');
+  else if (body.stpPortfastDefault === false)
+    lines.push('no spanning-tree portfast default');
+  if (body.stpBpduguardDefault === true)
+    lines.push('spanning-tree portfast bpduguard default');
+  else if (body.stpBpduguardDefault === false)
+    lines.push('no spanning-tree portfast bpduguard default');
+
+  if (typeof body.vtpMode === 'string' && body.vtpMode.trim())
+    lines.push(`vtp mode ${body.vtpMode.trim()}`);
+  if (typeof body.vtpDomain === 'string' && body.vtpDomain.trim())
+    lines.push(`vtp domain ${body.vtpDomain.trim()}`);
+
+  return lines;
+}
+
+/**
+ * POST /api/automation/global-config/:deviceId
+ * Push global (device-level) configuration changes via cisco.ios.ios_config.
+ * phase='check' → --check --diff preview only, nothing applied.
+ * phase='apply' → applies and triggers a fresh Gitea backup.
+ */
+router.post('/global-config/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const { phase, saveConfig = true, ...rest } = req.body as Record<string, unknown>;
+
+    if (phase !== 'check' && phase !== 'apply') {
+      res.status(400).json({ success: false, error: "phase must be 'check' or 'apply'" });
+      return;
+    }
+
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) { res.status(404).json({ success: false, error: `Device ${deviceId} not found` }); return; }
+
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) { res.status(400).json({ success: false, error: `Device ${device.name} has no IP` }); return; }
+
+    const facilityId = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName = device.name || 'unknown';
+
+    const configLines = buildGlobalConfigLines(rest);
+    if (configLines.length === 0) {
+      res.status(400).json({ success: false, error: 'No global config lines generated — check your payload' });
+      return;
+    }
+
+    const saveWhen = saveConfig ? 'always' : 'never';
+    const yamlContent =
+      `- name: Push global configuration\n` +
+      `  hosts: all\n` +
+      `  gather_facts: no\n` +
+      `  tasks:\n` +
+      `    - name: Apply global config lines\n` +
+      `      cisco.ios.ios_config:\n` +
+      `        lines: ${JSON.stringify(configLines)}\n` +
+      `        save_when: '${saveWhen}'`;
+
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const jobId = generateJobId();
+    const job: Job = {
+      id: jobId,
+      deviceId: String(deviceId),
+      deviceIp,
+      deviceName,
+      playbook: `global-config:${phase}`,
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    const result = await ansibleService.runPlaybookContent(yamlContent, deviceIp, phase === 'check');
+    job.status      = result.success ? 'success' : 'failed';
+    job.output      = stripAnsi(result.stdout);
+    job.completedAt = new Date();
+    if (!result.success) job.error = stripAnsi(result.stderr) || 'global-config failed';
+
+    if (phase === 'apply' && result.success) {
+      pythonService.runScript('backup_config', deviceIp, [facilityId, deviceName]).catch(() => {});
+    }
+
+    res.json({ success: result.success, data: job });
+  } catch (error) {
+    console.error('Failed to push global config:', error);
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Failed to push global config' });
+  }
+});
+
 function getPlaybookDescription(name: string): string {
   const descriptions: Record<string, string> = {
     show_running: 'Get device running configuration',
