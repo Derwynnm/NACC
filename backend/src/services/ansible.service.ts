@@ -15,6 +15,8 @@
  */
 import { exec } from 'child_process';
 import { promisify } from 'util';
+import { writeFile, unlink } from 'fs/promises';
+import { randomUUID } from 'crypto';
 import { config } from '../config/env';
 
 const execAsync = promisify(exec);
@@ -95,6 +97,56 @@ class AnsibleService {
 
     console.log(`[Ansible] Running playbook: ${command}`);
     return this.exec(command);
+  }
+
+  /**
+   * Execute an Ansible playbook supplied as a YAML string.
+   * Writes content to a temp file, runs it, then cleans up.
+   * When checkOnly=true, passes --check --diff so Ansible shows what would change
+   * without applying anything to the device.
+   */
+  async runPlaybookContent(
+    yamlContent: string,
+    deviceIp: string,
+    checkOnly: boolean,
+    timeout = 120_000
+  ): Promise<ExecResult> {
+    const tmpFile = `/tmp/nacc-pb-${randomUUID()}.yml`;
+    await writeFile(tmpFile, yamlContent, 'utf8');
+
+    const vars = {
+      target_host: deviceIp,
+      ansible_host: deviceIp,
+      ansible_network_os: 'cisco.ios.ios',
+      ansible_connection: 'ansible.netcommon.network_cli',
+      ansible_become: 'yes',
+      ansible_become_method: 'enable',
+      ansible_user: config.network.username,
+      ansible_password: config.network.password,
+      ansible_become_password: config.network.secret || config.network.password,
+      ansible_host_key_checking: 'false',
+      ansible_paramiko_host_key_checking: 'false',
+    };
+    const varsJson = JSON.stringify(vars).replace(/'/g, "'\\''");
+    const checkFlag = checkOnly ? '--check --diff' : '';
+    const command = `cd ${config.ansible.playbookPath}/.. && ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i '${deviceIp},' ${tmpFile} ${checkFlag} --extra-vars '${varsJson}'`;
+
+    try {
+      const { stdout, stderr } = await execAsync(`bash -c "${command.replace(/"/g, '\\"')}"`, {
+        timeout,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      return { success: true, stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
+    } catch (error: any) {
+      return {
+        success: false,
+        stdout: error.stdout?.trim() || '',
+        stderr: error.stderr?.trim() || error.message,
+        exitCode: error.code || 1,
+      };
+    } finally {
+      unlink(tmpFile).catch(() => {});
+    }
   }
 
   /**

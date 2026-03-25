@@ -5,11 +5,242 @@
  */
 import { Router, Request, Response } from 'express';
 import { writeFile, unlink } from 'fs/promises';
+import path from 'path';
 import { netboxService } from '../services/netbox.service';
 import { ansibleService } from '../services/ansible.service';
 import { pythonService } from '../services/python.service';
 import { giteaService } from '../services/gitea.service';
 import { config } from '../config/env';
+
+// Absolute path to the config_parser.py helper in backend/lib/
+const CONFIG_PARSER_PATH = path.resolve(__dirname, '../../lib/config_parser.py');
+
+/** Strip ANSI colour codes from Ansible --diff output before sending to browser */
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+/**
+ * Write raw config text to a temp file, run config_parser.py on it, and return
+ * the parsed result.  Always cleans up the temp file.
+ */
+async function parseConfigText(raw: string, jobId: string): Promise<Record<string, unknown>> {
+  const tmpFile = `/tmp/nacc-cfg-${jobId}.cfg`;
+  await writeFile(tmpFile, raw, 'utf8');
+  try {
+    const result = await pythonService.runScriptFile(CONFIG_PARSER_PATH, tmpFile);
+    if (!result.success) {
+      throw new Error(result.stderr || 'config_parser.py failed');
+    }
+    return JSON.parse(result.stdout) as Record<string, unknown>;
+  } finally {
+    unlink(tmpFile).catch(() => {});
+  }
+}
+
+/**
+ * Build the YAML content for a full enforce-state playbook.
+ * Uses cisco.ios resource modules with state: overridden so the parsed config
+ * becomes the single authoritative desired state on the device.
+ */
+function buildEnforcePlaybook(parsedConfig: Record<string, unknown>): string {
+  const vlans      = parsedConfig.vlans      as any[] ?? [];
+  const interfaces = parsedConfig.interfaces as any[] ?? [];
+
+  // Map parsed interfaces → ios_interfaces config list
+  const ifaceBase = interfaces.map((i: any) => ({
+    name: i.name,
+    description: i.description || undefined,
+    enabled: i.enabled,
+  }));
+
+  // Map parsed interfaces → ios_l2_interfaces config list (switchport only)
+  const ifaceL2 = interfaces
+    .filter((i: any) => i.mode === 'access' || i.mode === 'trunk')
+    .map((i: any) => {
+      const entry: Record<string, unknown> = { name: i.name };
+      if (i.mode === 'access') {
+        entry.mode = 'access';
+        if (i.access_vlan) entry.access = { vlan: i.access_vlan };
+      } else {
+        entry.mode = 'trunk';
+        const trunk: Record<string, unknown> = {};
+        if (i.trunk_native_vlan) trunk.native_vlan = i.trunk_native_vlan;
+        if (i.trunk_allowed_vlans?.length) trunk.allowed_vlans = i.trunk_allowed_vlans.join(',');
+        if (Object.keys(trunk).length) entry.trunk = trunk;
+      }
+      return entry;
+    });
+
+  // Map parsed interfaces → ios_l3_interfaces config list (routed only)
+  const ifaceL3 = interfaces
+    .filter((i: any) => i.mode === 'routed' && i.ip_address)
+    .map((i: any) => {
+      const parts = (i.ip_address as string).split(/\s+/);
+      return { name: i.name, ipv4: [{ address: parts.join('/') }] };
+    });
+
+  // Map vlans → ios_vlans config list
+  const vlanConfig = vlans.map((v: any) => ({
+    vlan_id: v.id,
+    name: v.name || undefined,
+    state: v.state || 'active',
+  }));
+
+  const tasks: string[] = [];
+
+  if (vlanConfig.length > 0) {
+    tasks.push(
+      `    - name: Enforce VLAN configuration\n` +
+      `      cisco.ios.ios_vlans:\n` +
+      `        config: ${JSON.stringify(vlanConfig)}\n` +
+      `        state: overridden`
+    );
+  }
+
+  if (ifaceBase.length > 0) {
+    tasks.push(
+      `    - name: Enforce interface base settings\n` +
+      `      cisco.ios.ios_interfaces:\n` +
+      `        config: ${JSON.stringify(ifaceBase)}\n` +
+      `        state: overridden`
+    );
+  }
+
+  if (ifaceL2.length > 0) {
+    tasks.push(
+      `    - name: Enforce L2 interface settings\n` +
+      `      cisco.ios.ios_l2_interfaces:\n` +
+      `        config: ${JSON.stringify(ifaceL2)}\n` +
+      `        state: overridden`
+    );
+  }
+
+  if (ifaceL3.length > 0) {
+    tasks.push(
+      `    - name: Enforce L3 interface settings\n` +
+      `      cisco.ios.ios_l3_interfaces:\n` +
+      `        config: ${JSON.stringify(ifaceL3)}\n` +
+      `        state: overridden`
+    );
+  }
+
+  if (tasks.length === 0) {
+    tasks.push(`    - name: No-op (empty config)\n      debug:\n        msg: "Nothing to enforce"`);
+  }
+
+  return (
+    `- name: Enforce desired network state from Gitea backup\n` +
+    `  hosts: all\n` +
+    `  gather_facts: no\n` +
+    `  tasks:\n` +
+    tasks.join('\n\n')
+  );
+}
+
+/**
+ * Build a targeted playbook for a single port update.
+ * Uses state: replaced so only the named interface is touched.
+ */
+function buildPortUpdatePlaybook(opts: {
+  iface: string;
+  description: string;
+  enabled: boolean;
+  mode: 'access' | 'trunk';
+  accessVlan: number | null;
+  trunkVlans: number[];
+  portSecurity: { enabled: boolean; maximum?: number; violation?: string };
+}): string {
+  const ifaceBase = [{ name: opts.iface, description: opts.description, enabled: opts.enabled }];
+
+  const l2Entry: Record<string, unknown> = { name: opts.iface, mode: opts.mode };
+  if (opts.mode === 'access' && opts.accessVlan) {
+    l2Entry.access = { vlan: opts.accessVlan };
+  } else if (opts.mode === 'trunk' && opts.trunkVlans.length) {
+    l2Entry.trunk = { allowed_vlans: opts.trunkVlans.join(',') };
+  }
+  const ifaceL2 = [l2Entry];
+
+  const tasks = [
+    `    - name: Enforce interface base settings\n` +
+    `      cisco.ios.ios_interfaces:\n` +
+    `        config: ${JSON.stringify(ifaceBase)}\n` +
+    `        state: replaced`,
+    `    - name: Enforce L2 interface settings\n` +
+    `      cisco.ios.ios_l2_interfaces:\n` +
+    `        config: ${JSON.stringify(ifaceL2)}\n` +
+    `        state: replaced`,
+  ];
+
+  return (
+    `- name: Update port ${opts.iface}\n` +
+    `  hosts: all\n` +
+    `  gather_facts: no\n` +
+    `  tasks:\n` +
+    tasks.join('\n\n')
+  );
+}
+
+/**
+ * Diff two ParsedConfig objects and return a list of human-readable drift items.
+ */
+interface DriftResource { type: string; name: string; summary: string; }
+
+function diffParsedConfigs(
+  gitea: Record<string, unknown>,
+  live: Record<string, unknown>
+): DriftResource[] {
+  const resources: DriftResource[] = [];
+
+  // VLANs
+  const gVlans = new Map<number, any>((gitea.vlans as any[] ?? []).map((v: any) => [v.id, v]));
+  const lVlans = new Map<number, any>((live.vlans  as any[] ?? []).map((v: any) => [v.id, v]));
+  for (const [id, lv] of lVlans) {
+    if (!gVlans.has(id)) {
+      resources.push({ type: 'vlan', name: `VLAN ${id}`, summary: `present on device, missing in backup` });
+    } else {
+      const gv = gVlans.get(id);
+      if (gv.name !== lv.name && lv.name)
+        resources.push({ type: 'vlan', name: `VLAN ${id}`, summary: `name differs (backup: ${gv.name || '—'}, device: ${lv.name})` });
+    }
+  }
+  for (const [id] of gVlans) {
+    if (!lVlans.has(id))
+      resources.push({ type: 'vlan', name: `VLAN ${id}`, summary: `in backup, missing on device` });
+  }
+
+  // Interfaces
+  const gIfaces = new Map<string, any>((gitea.interfaces as any[] ?? []).map((i: any) => [i.name, i]));
+  const lIfaces = new Map<string, any>((live.interfaces  as any[] ?? []).map((i: any) => [i.name, i]));
+  for (const [name, li] of lIfaces) {
+    const gi = gIfaces.get(name);
+    if (!gi) continue; // new interface (e.g. logical) — skip
+    const diffs: string[] = [];
+    if (gi.description !== li.description) diffs.push(`description changed`);
+    if (gi.enabled     !== li.enabled)     diffs.push(`admin state changed`);
+    if (gi.mode        !== li.mode)        diffs.push(`mode ${gi.mode}→${li.mode}`);
+    if (gi.access_vlan !== li.access_vlan && (gi.access_vlan || li.access_vlan))
+      diffs.push(`access VLAN ${gi.access_vlan}→${li.access_vlan}`);
+    if (diffs.length)
+      resources.push({ type: 'interface', name, summary: diffs.join(', ') });
+  }
+
+  // SNMP
+  const gSnmp = (gitea.snmp as any) ?? {};
+  const lSnmp = (live.snmp  as any) ?? {};
+  if (JSON.stringify(gSnmp.communities?.sort()) !== JSON.stringify(lSnmp.communities?.sort()))
+    resources.push({ type: 'snmp', name: 'SNMP', summary: 'community strings differ' });
+  if (JSON.stringify(gSnmp.hosts?.sort()) !== JSON.stringify(lSnmp.hosts?.sort()))
+    resources.push({ type: 'snmp', name: 'SNMP', summary: 'trap hosts differ' });
+
+  // Logging
+  const gLog = (gitea.logging as any) ?? {};
+  const lLog = (live.logging  as any) ?? {};
+  if (JSON.stringify(gLog.hosts?.sort()) !== JSON.stringify(lLog.hosts?.sort()))
+    resources.push({ type: 'logging', name: 'Logging', summary: 'syslog hosts differ' });
+
+  return resources;
+}
 
 const router = Router();
 
@@ -70,7 +301,7 @@ const PYTHON_COMMANDS = [
   'show_vlan',
   'show_power_inline',
   'backup_config',        // SSH to device → get running config → push to Gitea API
-  'parse_running_config', // SSH → running config → pyATS/Genie → structured JSON
+  'parse_running_config', // SSH → running config → ciscoconfparse2 → structured JSON
 ];
 
 // Commands executed via Ansible playbooks
@@ -955,6 +1186,243 @@ router.post('/restore', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * GET /api/automation/parsed-config/:deviceId
+ * Fetch the latest backup from Gitea and parse it with ciscoconfparse2.
+ * Returns structured data: vlans, interfaces, snmp, logging.
+ */
+router.get('/parsed-config/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) { res.status(404).json({ success: false, error: `Device ${deviceId} not found` }); return; }
+
+    const facilityId = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName = device.name || 'unknown';
+
+    const raw = await giteaService.getLatestConfig(facilityId, deviceName);
+    const parsed = await parseConfigText(raw, `${deviceId}-${Date.now()}`);
+
+    if (parsed.error) {
+      res.status(500).json({ success: false, error: `Parse failed: ${parsed.error}` });
+      return;
+    }
+
+    res.json({ success: true, data: parsed });
+  } catch (error) {
+    console.error('Failed to get parsed config:', error);
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Failed to get parsed config' });
+  }
+});
+
+/**
+ * POST /api/automation/enforce-state/:deviceId
+ * Declarative enforcement: fetch Gitea backup → parse → generate resource-module playbook
+ * → run --check --diff (phase='check') or apply (phase='apply').
+ * On successful apply, triggers a fresh Gitea backup.
+ * Body: { phase: 'check' | 'apply' }
+ */
+router.post('/enforce-state/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const { phase } = req.body as { phase?: string };
+    if (phase !== 'check' && phase !== 'apply') {
+      res.status(400).json({ success: false, error: "phase must be 'check' or 'apply'" });
+      return;
+    }
+
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) { res.status(404).json({ success: false, error: `Device ${deviceId} not found` }); return; }
+
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) { res.status(400).json({ success: false, error: `Device ${device.name} has no IP` }); return; }
+
+    const facilityId = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName = device.name || 'unknown';
+
+    // 1. Fetch + parse
+    const raw     = await giteaService.getLatestConfig(facilityId, deviceName);
+    const jobId   = generateJobId();
+    const parsed  = await parseConfigText(raw, jobId);
+    if (parsed.error) {
+      res.status(500).json({ success: false, error: `Parse failed: ${parsed.error}` });
+      return;
+    }
+
+    // 2. Generate playbook
+    const yamlContent = buildEnforcePlaybook(parsed);
+
+    // 3. Execute (check or apply)
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const job: Job = {
+      id: jobId,
+      deviceId: String(deviceId),
+      deviceIp,
+      deviceName,
+      playbook: `enforce-state:${phase}`,
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    const result = await ansibleService.runPlaybookContent(yamlContent, deviceIp, phase === 'check');
+    job.status      = result.success ? 'success' : 'failed';
+    job.output      = stripAnsi(result.stdout);
+    job.completedAt = new Date();
+    if (!result.success) job.error = stripAnsi(result.stderr) || 'enforce-state failed';
+
+    // 4. On successful apply, trigger a fresh backup
+    if (phase === 'apply' && result.success) {
+      pythonService.runScript('backup_config', deviceIp, [facilityId, deviceName]).catch(() => {});
+    }
+
+    res.json({ success: result.success, data: job });
+  } catch (error) {
+    console.error('Failed to enforce state:', error);
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Failed to enforce state' });
+  }
+});
+
+/**
+ * POST /api/automation/port-update/:deviceId
+ * Generate a targeted ios_interfaces + ios_l2_interfaces playbook scoped to one port.
+ * phase='check' → --check --diff (returns diff, nothing applied)
+ * phase='apply' → applies + triggers backup
+ * Body: { interface, description, mode, accessVlan, trunkVlans, enabled, portSecurity, phase }
+ */
+router.post('/port-update/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const {
+      interface: iface,
+      description = '',
+      mode,
+      accessVlan  = null,
+      trunkVlans  = [],
+      enabled     = true,
+      portSecurity = { enabled: false },
+      phase,
+    } = req.body as {
+      interface: string;
+      description?: string;
+      mode: 'access' | 'trunk';
+      accessVlan?: number | null;
+      trunkVlans?: number[];
+      enabled?: boolean;
+      portSecurity?: { enabled: boolean; maximum?: number; violation?: string };
+      phase: 'check' | 'apply';
+    };
+
+    if (!iface || (phase !== 'check' && phase !== 'apply')) {
+      res.status(400).json({ success: false, error: 'interface and phase (check|apply) are required' });
+      return;
+    }
+
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) { res.status(404).json({ success: false, error: `Device ${deviceId} not found` }); return; }
+
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) { res.status(400).json({ success: false, error: `Device ${device.name} has no IP` }); return; }
+
+    const facilityId = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName = device.name || 'unknown';
+
+    const yamlContent = buildPortUpdatePlaybook({ iface, description, enabled, mode, accessVlan, trunkVlans, portSecurity });
+
+    const triggeredBy = (req as any).user?.username || 'unknown';
+    const jobId = generateJobId();
+    const job: Job = {
+      id: jobId,
+      deviceId: String(deviceId),
+      deviceIp,
+      deviceName,
+      playbook: `port-update:${phase}:${iface}`,
+      status: 'running',
+      triggeredBy,
+      startedAt: new Date(),
+    };
+    addJob(job);
+
+    const result = await ansibleService.runPlaybookContent(yamlContent, deviceIp, phase === 'check');
+    job.status      = result.success ? 'success' : 'failed';
+    job.output      = stripAnsi(result.stdout);
+    job.completedAt = new Date();
+    if (!result.success) job.error = stripAnsi(result.stderr) || 'port-update failed';
+
+    if (phase === 'apply' && result.success) {
+      pythonService.runScript('backup_config', deviceIp, [facilityId, deviceName]).catch(() => {});
+    }
+
+    res.json({ success: result.success, data: job });
+  } catch (error) {
+    console.error('Failed to update port:', error);
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Failed to update port' });
+  }
+});
+
+/**
+ * GET /api/automation/drift/:deviceId
+ * Compare the latest Gitea backup against the live running-config from the device.
+ * Returns a DriftReport: inSync flag + per-resource diff summaries.
+ * Note: This fetches live config via SSH so may take 10-30 seconds.
+ */
+router.get('/drift/:deviceId', async (req: Request, res: Response) => {
+  try {
+    const deviceId = parseInt(req.params.deviceId, 10);
+    const device = await netboxService.getDeviceById(deviceId);
+    if (!device) { res.status(404).json({ success: false, error: `Device ${deviceId} not found` }); return; }
+
+    const deviceIp = device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0];
+    if (!deviceIp) { res.status(400).json({ success: false, error: `Device ${device.name} has no IP` }); return; }
+
+    const facilityId = (device.site as any)?.facility || (device.site as any)?.slug || 'unknown';
+    const deviceName = device.name || 'unknown';
+
+    // Fetch Gitea backup + live config in parallel
+    const [giteaRaw, liveResult] = await Promise.all([
+      giteaService.getLatestConfig(facilityId, deviceName),
+      pythonService.runScript('show_running', deviceIp),
+    ]);
+
+    if (!liveResult.success) {
+      res.status(500).json({ success: false, error: `Failed to fetch live config: ${liveResult.stderr}` });
+      return;
+    }
+
+    const jobId = `drift-${deviceId}-${Date.now()}`;
+    const [giteaParsed, liveParsed] = await Promise.all([
+      parseConfigText(giteaRaw, `${jobId}-gitea`),
+      parseConfigText(liveResult.stdout, `${jobId}-live`),
+    ]);
+
+    if (giteaParsed.error || liveParsed.error) {
+      res.status(500).json({
+        success: false,
+        error: `Parse error: ${giteaParsed.error || liveParsed.error}`,
+      });
+      return;
+    }
+
+    const resources = diffParsedConfigs(giteaParsed, liveParsed);
+
+    // Get the latest Gitea commit metadata for the banner
+    const commits = await giteaService.getFileCommits(facilityId, deviceName, 1).catch(() => []);
+
+    res.json({
+      success: true,
+      data: {
+        inSync: resources.length === 0,
+        resources,
+        gitea_commit: commits[0] ?? null,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to check drift:', error);
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Failed to check drift' });
+  }
+});
+
 function getPlaybookDescription(name: string): string {
   const descriptions: Record<string, string> = {
     show_running: 'Get device running configuration',
@@ -963,6 +1431,7 @@ function getPlaybookDescription(name: string): string {
     show_vlan: 'Get VLAN configuration',
     show_power_inline: 'Get PoE power inline status',
     backup_config: 'Backup configuration to Gitea',
+    parse_running_config: 'Parse Config — structured JSON via ciscoconfparse2',
     config_push: 'Push interface configuration via Ansible',
   };
   return descriptions[name] || name;

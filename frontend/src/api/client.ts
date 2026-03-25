@@ -18,6 +18,9 @@ import type {
   Playbook,
   InterfaceInfo,
   RestoreDiff,
+  ParsedConfig,
+  PortUpdatePayload,
+  DriftReport,
 } from '../types';
 
 const api = axios.create({
@@ -400,6 +403,79 @@ export function useRestoreConfig() {
       return data.data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+  });
+}
+
+// ── Parsed config (Gitea backup parsed with ciscoconfparse2) ──────────────────
+
+export function useParsedConfig(deviceId: number | null) {
+  return useQuery({
+    queryKey: ['parsedConfig', deviceId],
+    queryFn: async () => {
+      const { data } = await api.get<ApiResponse<ParsedConfig>>(`/automation/parsed-config/${deviceId}`);
+      return data.data;
+    },
+    enabled: !!deviceId,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+// Enforce desired state (check or apply)
+export function useEnforceState() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ deviceId, phase }: { deviceId: number; phase: 'check' | 'apply' }) => {
+      const { data } = await api.post<ApiResponse<AutomationJob>>(
+        `/automation/enforce-state/${deviceId}`,
+        { phase },
+        { timeout: 180_000 }
+      );
+      return data.data;
+    },
+    onSuccess: (_data, { deviceId }) => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['parsedConfig', deviceId] });
+      queryClient.invalidateQueries({ queryKey: ['drift', deviceId] });
+    },
+  });
+}
+
+// Update a single port (check or apply)
+export function usePortUpdate() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ deviceId, payload }: { deviceId: number; payload: PortUpdatePayload }) => {
+      const { data } = await api.post<ApiResponse<AutomationJob>>(
+        `/automation/port-update/${deviceId}`,
+        payload,
+        { timeout: 180_000 }
+      );
+      return data.data;
+    },
+    onSuccess: (_data, { deviceId }) => {
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['parsedConfig', deviceId] });
+      queryClient.invalidateQueries({ queryKey: ['drift', deviceId] });
+    },
+  });
+}
+
+// ── Drift detection ───────────────────────────────────────────────────────────
+
+export function useDrift(deviceId: number | null) {
+  return useQuery({
+    queryKey: ['drift', deviceId],
+    queryFn: async () => {
+      const { data } = await api.get<ApiResponse<DriftReport>>(
+        `/automation/drift/${deviceId}`,
+        { timeout: 60_000 }
+      );
+      return data.data;
+    },
+    enabled: !!deviceId,
+    staleTime: 5 * 60_000,
+    retry: false,
   });
 }
 

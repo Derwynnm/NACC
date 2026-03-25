@@ -1,15 +1,3 @@
-#!/usr/bin/env python3
-"""
-parse_running_config.py — Full running-config parser for Ansible declarative config use.
-
-Captures every configurable section a Cisco Catalyst IOS/IOS-XE switch can have,
-structured as JSON suitable for driving Ansible ios_config, ios_vlans, ios_interfaces, etc.
-
-Usage:
-    python parse_running_config.py <device_ip>
-    python parse_running_config.py 10.0.0.1 | jq .
-    python parse_running_config.py 10.0.0.1 > parsed.json
-"""
 
 import json
 import os

@@ -111,6 +111,82 @@ export interface RestoreDiff {
   hasChanges: boolean;
 }
 
+// ── Parsed config (from ciscoconfparse2 via backend/lib/config_parser.py) ────
+
+export interface ParsedVlan {
+  id: number;
+  name: string;
+  state: string;
+}
+
+export interface ParsedInterface {
+  name: string;
+  description: string;
+  enabled: boolean;
+  mode: 'access' | 'trunk' | 'routed' | 'unknown';
+  access_vlan: number | null;
+  trunk_native_vlan: number | null;
+  trunk_allowed_vlans: number[];
+  ip_address: string | null;
+  port_security: {
+    enabled: boolean;
+    maximum: number | null;
+    violation: string | null;
+    mac_addresses: string[];
+  };
+  spanning_tree: {
+    portfast: boolean;
+    bpduguard: boolean;
+  };
+}
+
+export interface ParsedConfig {
+  hostname: string;
+  vlans: ParsedVlan[];
+  interfaces: ParsedInterface[];
+  snmp: {
+    communities: string[];
+    hosts: string[];
+    location: string;
+    contact: string;
+  };
+  logging: {
+    hosts: string[];
+    buffered: number | null;
+    source_interface: string;
+  };
+}
+
+export interface PortUpdatePayload {
+  interface: string;
+  description: string;
+  mode: 'access' | 'trunk';
+  accessVlan: number | null;
+  trunkVlans: number[];
+  enabled: boolean;
+  portSecurity: {
+    enabled: boolean;
+    maximum?: number;
+    violation?: string;
+  };
+  phase: 'check' | 'apply';
+}
+
+// ── Drift detection ──────────────────────────────────────────────────────────
+
+export interface DriftResource {
+  type: 'interface' | 'vlan' | 'snmp' | 'logging';
+  name: string;
+  summary: string;
+}
+
+export interface DriftReport {
+  inSync: boolean;
+  resources: DriftResource[];
+  gitea_commit: GiteaCommit | null;
+  error?: string;
+}
+
 // API Response wrapper
 export interface ApiResponse<T> {
   success: boolean;

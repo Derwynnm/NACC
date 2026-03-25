@@ -206,6 +206,18 @@ class GiteaService {
   }
 
   /**
+   * Retrieve the raw text of the most recent backup for a device.
+   * Throws if no backup commits exist yet.
+   */
+  async getLatestConfig(facilityId: string, deviceName: string): Promise<string> {
+    const commits = await this.getFileCommits(facilityId, deviceName, 1);
+    if (commits.length === 0) {
+      throw new Error(`No backup commits found for ${deviceName} in Gitea`);
+    }
+    return this.getFileAtRef(facilityId, deviceName, commits[0].sha);
+  }
+
+  /**
    * Commit arbitrary text content to Gitea (used for field agent session logs).
    * Creates the file if it doesn't exist; updates it if it does (e.g. reconnect to same path).
    * Path is relative to the repo root, e.g. "field-agent-sessions/2025-01-15/agent-xyz.log"

@@ -14,6 +14,8 @@ import CommandTabs from './CommandTabs';
 import DeviceActions from './DeviceActions';
 import DeviceConfig from './DeviceConfig';
 import RestoreBackup from './RestoreBackup';
+import SwitchPanel from './SwitchPanel';
+import DriftBanner from './DriftBanner';
 
 interface DeviceDetailsProps {
   deviceId: number;
@@ -40,7 +42,7 @@ function swStatusToDeviceStatus(swStatus: string): string {
   }
 }
 
-type DeviceTab = 'overview' | 'configuration' | 'restore';
+type DeviceTab = 'overview' | 'configuration' | 'restore' | 'switch-panel';
 
 export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
   const [activeTab, setActiveTab] = useState<DeviceTab>('overview');
@@ -122,9 +124,12 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
         </div>
       </div>
 
+      {/* ── Drift Banner ────────────────────────────────────── */}
+      <DriftBanner deviceId={safeDeviceId} />
+
       {/* ── Tab Bar ────────────────────────────────────────── */}
       <div className="flex gap-1 border-b border-slate-200">
-        {(['overview', 'configuration', 'restore'] as DeviceTab[]).map((tab) => (
+        {(['overview', 'configuration', 'restore', 'switch-panel'] as DeviceTab[]).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -134,7 +139,7 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
                 : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
             }`}
           >
-            {tab}
+            {tab === 'switch-panel' ? 'Switch Panel' : tab}
           </button>
         ))}
       </div>
@@ -152,6 +157,13 @@ export default function DeviceDetails({ deviceId }: DeviceDetailsProps) {
       )}
       {activeTab === 'restore' && (
         <RestoreBackup deviceId={safeDeviceId} deviceName={deviceName} />
+      )}
+      {activeTab === 'switch-panel' && (
+        <SwitchPanel
+          deviceId={safeDeviceId}
+          deviceName={deviceName}
+          facilityId={safeString(rawDevice.facilityId) !== 'Unknown' ? safeString(rawDevice.facilityId) : safeString((rawDevice.site as any)?.facility ?? (rawDevice.site as any)?.slug ?? 'unknown')}
+        />
       )}
     </div>
   );

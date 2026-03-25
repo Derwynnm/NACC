@@ -98,6 +98,32 @@ class PythonService {
   }
 
   /**
+   * Execute an arbitrary Python script by absolute path, passing a single file
+   * argument.  Used to call backend/lib/config_parser.py directly without
+   * requiring it to live in PYTHON_SCRIPTS_PATH.
+   * Timeout is short (60 s) because parsing is CPU-only — no SSH involved.
+   */
+  async runScriptFile(scriptPath: string, filePath: string): Promise<ExecResult> {
+    const cmd = `python3 ${scriptPath} ${filePath}`;
+    try {
+      console.log(`[Python] Running: ${cmd}`);
+      const { stdout, stderr } = await execAsync(`bash -c "${cmd.replace(/"/g, '\\"')}"`, {
+        timeout: 60_000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      return { success: true, stdout: stdout.trim(), stderr: stderr.trim(), exitCode: 0 };
+    } catch (error: any) {
+      console.error(`[Python] runScriptFile failed:`, error.message);
+      return {
+        success: false,
+        stdout: error.stdout?.trim() || '',
+        stderr: error.stderr?.trim() || error.message,
+        exitCode: error.code || 1,
+      };
+    }
+  }
+
+  /**
    * Verify python3 is available on the host.
    */
   async checkPython(): Promise<{ available: boolean; version?: string }> {
