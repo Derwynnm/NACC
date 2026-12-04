@@ -1,87 +1,65 @@
-/**
- * Route aggregator -- mounts NetBox, SolarWinds, and Automation sub-routers,
- * plus the dashboard summary endpoint.
- */
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
+import { route } from '../lib/api';
 import netboxRoutes from './netbox';
 import solarwindsRoutes from './solarwinds';
 import automationRoutes from './automation';
+import catalystRoutes from './catalyst';
 import { netboxService } from '../services/netbox.service';
 import { solarwindsService } from '../services/solarwinds.service';
+import { catalystService } from '../services/catalyst.service';
+import { inventoryWithHealth } from '../services/monitoring.service';
+import { pythonService } from '../services/python.service';
+import { TtlCache } from '../lib/integrations';
+import { config } from '../config/env';
 
 const router = Router();
+const cache = new TtlCache(15_000);
 
-// Mount route modules
 router.use('/netbox', netboxRoutes);
 router.use('/solarwinds', solarwindsRoutes);
 router.use('/automation', automationRoutes);
+router.use('/catalyst', catalystRoutes);
 
-/**
- * GET /api/dashboard
- * Get aggregated dashboard data (sites, devices, SolarWinds status)
- */
-router.get('/dashboard', async (_req: Request, res: Response) => {
-  try {
-    // Fetch data in parallel (including bulk SolarWinds health)
-    const [sites, devices, swConnected, bulkHealth] = await Promise.all([
-      netboxService.getSiteNodes().catch(() => []),
-      netboxService.getDeviceNodes().catch(() => []),
-      solarwindsService.testConnection().catch(() => false),
-      solarwindsService.getBulkHealth().catch(() => []),
+router.get('/status', route(async (_req, res) => {
+  const services = await cache.get('status', async () => {
+    const state = async (enabled: boolean, check: () => Promise<unknown>) => ({
+      status: !enabled ? 'disabled' : await check().then(value => value === false ? false : true, () => false)
+        ? 'healthy' : 'unhealthy',
+    });
+    const [netbox, catalyst, solarwinds, python] = await Promise.all([
+      state(netboxService.enabled, () => netboxService.getSites()),
+      state(catalystService.enabled, () => catalystService.health()),
+      state(solarwindsService.enabled, () => solarwindsService.testConnection()),
+      state(true, () => pythonService.available()),
     ]);
+    return { netbox, catalyst, solarwinds, python };
+  });
+  res.json({ success: true, services, mode: config.mock ? 'mock' : 'live' });
+}));
 
-    // Build IP -> SolarWinds status map
-    const healthMap = new Map<string, string>();
-    for (const h of bulkHealth) {
-      healthMap.set(h.ipAddress, h.status);
-    }
-
-    // Enrich device statuses with SolarWinds data
-    const swStatusMap: Record<string, string> = {
-      up: 'healthy',
-      down: 'critical',
-      warning: 'warning',
-      unmanaged: 'unknown',
-      unknown: 'unknown',
-    };
-    for (const d of devices) {
-      const swStatus = healthMap.get(d.ip);
-      if (swStatus) {
-        d.status = (swStatusMap[swStatus] || d.status) as typeof d.status;
-      }
-    }
-
-    const totalDevices = devices.length;
-
-    res.json({
-      success: true,
-      data: {
-        sites: {
-          total: sites.length,
-          list: sites,
-        },
-        devices: {
-          total: totalDevices,
-          byStatus: {
-            healthy: devices.filter(d => d.status === 'healthy').length,
-            warning: devices.filter(d => d.status === 'warning').length,
-            critical: devices.filter(d => d.status === 'critical').length,
-            unknown: devices.filter(d => d.status === 'unknown').length,
-            offline: devices.filter(d => d.status === 'offline').length,
-          },
-        },
-        solarwinds: {
-          connected: swConnected,
-        },
-      },
-    });
-  } catch (error) {
-    console.error('Failed to get dashboard data:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch dashboard data',
-    });
-  }
-});
+router.get('/dashboard', route(async (_req, res) => {
+  const [inventory, summary, metrics, issues, solar] = await Promise.allSettled([
+    Promise.all([netboxService.getSiteNodes(), inventoryWithHealth()]),
+    catalystService.health(), catalystService.devices(), catalystService.issues(),
+    solarwindsService.enabled ? solarwindsService.getBulkHealth() : Promise.resolve(null),
+  ] as const);
+  const [sites, devices] = inventory.status === 'fulfilled' ? inventory.value : [[], []];
+  const value = <T>(result: PromiseSettledResult<T>) => result.status === 'fulfilled' ? result.value : null;
+  const byStatus = { healthy: 0, warning: 0, critical: 0, unknown: 0, offline: 0 };
+  for (const device of devices) byStatus[device.status]++;
+  res.json({ success: true, data: {
+    mode: config.mock ? 'mock' : 'live',
+    inventoryAvailable: inventory.status === 'fulfilled',
+    sites: { total: sites.length, list: sites },
+    devices: { total: devices.length, byStatus },
+    catalyst: {
+      enabled: catalystService.enabled,
+      health: value(summary),
+      metrics: value(metrics)?.map(({ ip, ...device }) => device) ?? null,
+      issues: value(issues),
+    },
+    solarwinds: { enabled: solarwindsService.enabled, connected: solar.status === 'fulfilled' && solar.value !== null },
+  } });
+}));
 
 export default router;

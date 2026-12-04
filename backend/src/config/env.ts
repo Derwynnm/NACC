@@ -1,98 +1,87 @@
-/**
- * Application configuration loaded from environment variables.
- *
- * All external service URLs, credentials, and behavioral settings are
- * centralized here. See .env.example in the project root for the full
- * list of variables and their descriptions.
- *
- * Values fall back to safe defaults (empty strings for credentials,
- * generic paths for file locations). Missing critical variables are
- * reported by validateConfig() at startup.
- */
 import dotenv from 'dotenv';
-import path from 'path';
+import path from 'node:path';
 
-// Load .env from project root (two levels up from backend/src/config/)
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
+const env = process.env;
+const mock = env.NACC_MODE === 'mock';
+const production = env.NODE_ENV === 'production';
+const serviceUrl = (name: string) => (env[name] ?? '').trim().replace(/\/+$/, '');
+const names = (value: string | undefined) => new Set((value ?? '').split(',').map(name => name.trim().toLowerCase()).filter(Boolean));
+
 export const config = {
-  // Application identity — used in API responses, UI header, and startup banner
-  app: {
-    name: process.env.APP_NAME || 'Network Automation Control Center',
-    shortName: process.env.APP_SHORT_NAME || 'NACC',
-    description: process.env.APP_DESCRIPTION || 'Network infrastructure management and monitoring',
-  },
-
-  // Express server port
-  port: parseInt(process.env.API_PORT || '3001', 10),
-
-  // CORS allowed origins (comma-separated in .env, parsed to array here)
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000')
-    .split(',')
-    .map(s => s.trim()),
-
-  // NetBox — network inventory source of truth
+  mock,
+  mockGuest: mock && env.NACC_MOCK_GUEST === 'true',
+  production,
+  port: Number(env.API_PORT || 3001),
+  host: env.API_HOST || '127.0.0.1',
+  corsOrigins: (env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,http://127.0.0.1:3000')
+    .split(',').map(origin => origin.trim()).filter(Boolean),
   netbox: {
-    url: process.env.NETBOX_URL || '',
-    token: process.env.NETBOX_TOKEN || '',
+    url: serviceUrl('NETBOX_URL'),
+    token: env.NETBOX_TOKEN || '',
+    authScheme: env.NETBOX_AUTH_SCHEME || 'Token',
+    roles: [...names(env.NETBOX_DEVICE_ROLES || 'access-switch,distribution-switch')],
   },
-
-  // SolarWinds — device monitoring via SWIS REST API
+  catalyst: {
+    url: serviceUrl('CATALYST_URL'),
+    username: env.CATALYST_USERNAME || '',
+    password: env.CATALYST_PASSWORD || '',
+  },
   solarwinds: {
-    url: process.env.SOLARWINDS_URL || '',
-    username: process.env.SOLARWINDS_USERNAME || '',
-    password: process.env.SOLARWINDS_PASSWORD || '',
-    verifySsl: process.env.SOLARWINDS_VERIFY_SSL !== 'false',
+    url: serviceUrl('SOLARWINDS_URL'),
+    username: env.SOLARWINDS_USERNAME || '',
+    password: env.SOLARWINDS_PASSWORD || '',
+    verifySsl: env.SOLARWINDS_VERIFY_SSL !== 'false',
   },
-
-  // Gitea — configuration version control
   gitea: {
-    url: process.env.GITEA_URL || 'http://localhost:3000',
-    token: process.env.GITEA_TOKEN || '',
+    url: serviceUrl('GITEA_URL'),
+    token: env.GITEA_TOKEN || '',
+    backupRepo: env.GITEA_BACKUP_REPO || '',
   },
-
-  // Ansible — playbook execution (reserved for future config-push operations)
-  ansible: {
-    playbookPath: process.env.ANSIBLE_PLAYBOOK_PATH || '/opt/nacc/ansible/playbooks',
-    inventoryPath: process.env.ANSIBLE_INVENTORY_PATH || '/opt/nacc/ansible/inventory/netbox.yml',
-  },
-
-  // Python scripts — executes show commands and backup_config directly
   python: {
-    scriptsPath: process.env.PYTHON_SCRIPTS_PATH || '/opt/nacc/scripts/python',
+    executable: env.PYTHON_EXECUTABLE || 'python3',
+    scriptsPath: path.resolve(env.PYTHON_SCRIPTS_PATH || path.resolve(__dirname, '../../../scripts/python')),
+    knownHosts: env.NETWORK_SSH_KNOWN_HOSTS || '',
   },
-
-  // Network device credentials (Ansible uses these to SSH into switches)
   network: {
-    username: process.env.NETWORK_USERNAME || '',
-    password: process.env.NETWORK_PASSWORD || '',
+    username: env.NETWORK_USERNAME || '',
+    password: env.NETWORK_PASSWORD || '',
+    secret: env.NETWORK_SECRET || '',
   },
-
-  // Application admin password for local auth
-  adminPassword: process.env.ADMIN_PASSWORD || 'changeme',
+  adminPassword: env.ADMIN_PASSWORD || '',
+  viewers: names(env.NACC_VIEWERS),
+  operators: names(env.NACC_OPERATORS),
+  admins: names(env.NACC_ADMINS),
 };
 
-/**
- * Validate that critical environment variables are set.
- * Called once at server startup. Logs warnings for missing values
- * but does not prevent the server from starting (some features
- * will simply be unavailable).
- */
-export function validateConfig(): void {
-  const missing: string[] = [];
-
-  if (!config.netbox.url) missing.push('NETBOX_URL');
-  if (!config.netbox.token) missing.push('NETBOX_TOKEN');
-  if (!config.solarwinds.url) missing.push('SOLARWINDS_URL');
-  if (!config.solarwinds.username) missing.push('SOLARWINDS_USERNAME');
-  if (!config.solarwinds.password) missing.push('SOLARWINDS_PASSWORD');
-
-  if (config.adminPassword === 'changeme') {
-    console.warn('Warning: ADMIN_PASSWORD is set to the default value. Please change it in .env');
+export function validateConfig() {
+  if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
+    throw new Error('Invalid API_PORT');
   }
-
-  if (missing.length > 0) {
-    console.warn(`Warning: Missing environment variables: ${missing.join(', ')}`);
-    console.warn('Some features may not work correctly. See .env.example for required values.');
+  if (production && mock) throw new Error('Mock mode requires a development environment');
+  if (mock && !['127.0.0.1', '::1', 'localhost'].includes(config.host)) {
+    throw new Error('The mock backend must bind to loopback');
   }
+  if (mock && !config.mockGuest && config.adminPassword.length < 12) throw new Error('Set ADMIN_PASSWORD to at least 12 characters for mock development');
+  if (config.adminPassword && (config.adminPassword.length < 12 || config.adminPassword === 'changeme')) {
+    throw new Error('Set ADMIN_PASSWORD to a strong password of at least 12 characters');
+  }
+  if (!config.netbox.roles.length || config.netbox.roles.length > 12 || config.netbox.roles.some(role => !/^[a-z0-9_-]+$/.test(role))) {
+    throw new Error('Invalid NETBOX_DEVICE_ROLES');
+  }
+  if (!['Token', 'Bearer'].includes(config.netbox.authScheme)) throw new Error('Invalid NETBOX_AUTH_SCHEME');
+  for (const [name, service] of Object.entries({ netbox: config.netbox, catalyst: config.catalyst, solarwinds: config.solarwinds, gitea: config.gitea })) {
+    if (!service.url || mock) continue;
+    let url: URL;
+    try { url = new URL(service.url); } catch { throw new Error(`Invalid ${name} URL`); }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+        ((production || name === 'catalyst') && url.protocol !== 'https:')) {
+      throw new Error(`Invalid or insecure ${name} URL`);
+    }
+  }
+  for (const origin of config.corsOrigins) {
+    if (!/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) throw new Error('Invalid CORS_ORIGINS entry');
+  }
+  if (production && !config.solarwinds.verifySsl) throw new Error('SolarWinds TLS verification is required in production');
 }

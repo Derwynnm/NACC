@@ -1,35 +1,13 @@
-/**
- * Hierarchical site/device navigation tree with real-time SolarWinds health overlay,
- * search filtering, and auto-expand behavior.
- *
- * Sites are grouped by facility ID (3-letter campus code). Each site's aggregate
- * status is derived from its devices' SolarWinds health via bulk polling. Search
- * matches against site names, facility IDs, device hostnames, and IP addresses,
- * auto-expanding matching sites.
- */
 import { useState } from 'react';
 import { ChevronRight, ChevronDown, Building2, Server, Search } from 'lucide-react';
-import { useSites, useDevices, useSWBulkHealth } from '../../api/client';
+import { useSites, useDevices } from '../../api/client';
 import { useUIStore } from '../../store/uiStore';
 import StatusIndicator from './StatusIndicator';
-import type { DeviceNode } from '../../types';
-
-// Map SolarWinds status to UI status
-function swStatusToDeviceStatus(swStatus: string): DeviceNode['status'] {
-  switch (swStatus) {
-    case 'up': return 'healthy';
-    case 'down': return 'critical';
-    case 'warning': return 'warning';
-    case 'unmanaged': return 'unknown';
-    default: return 'unknown';
-  }
-}
 
 export default function SiteTree() {
   const [searchTerm, setSearchTerm] = useState('');
-  const { data: sites, isLoading: sitesLoading } = useSites();
-  const { data: devices, isLoading: devicesLoading } = useDevices();
-  const { data: bulkHealth } = useSWBulkHealth();
+  const { data: sites, isLoading: sitesLoading, isError: sitesError } = useSites();
+  const { data: devices, isLoading: devicesLoading, isError: devicesError } = useDevices();
 
   const {
     selectedDeviceId,
@@ -51,6 +29,8 @@ export default function SiteTree() {
     );
   }
 
+  if (sitesError || devicesError) return <p className="p-4 text-sm text-slate-600">NetBox inventory unavailable</p>;
+
   // Group devices by facility ID
   const devicesByFacility = devices?.reduce((acc, device) => {
     const facilityId = device.facilityId;
@@ -67,8 +47,7 @@ export default function SiteTree() {
 
     const siteDevices = devicesByFacility?.[site.facilityId] || [];
     const matchesDevice = siteDevices.some((d) =>
-      d.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      d.ip.includes(searchTerm)
+      d.name.toLowerCase().includes(searchTerm.toLowerCase())
     );
 
     return matchesSite || matchesDevice;
@@ -78,7 +57,11 @@ export default function SiteTree() {
   const handleSearch = (term: string) => {
     setSearchTerm(term);
     if (term) {
-      filteredSites?.forEach((site) => expandSite(site.facilityId));
+      const match = term.toLowerCase();
+      sites?.forEach(site => {
+        const names = [site.facilityId, site.name, ...(devicesByFacility?.[site.facilityId] ?? []).map(device => device.name)];
+        if (names.some(name => name.toLowerCase().includes(match))) expandSite(site.facilityId);
+      });
     }
   };
 
@@ -110,28 +93,16 @@ export default function SiteTree() {
               const siteDevices = devicesByFacility?.[site.facilityId] || [];
               const isExpanded = expandedSites.has(site.facilityId);
 
-              // Calculate effective device status using SolarWinds data
-              const getEffectiveStatus = (device: typeof siteDevices[0]) => {
-                if (!bulkHealth || !device.ip) return device.status;
-                const sw = bulkHealth[device.ip];
-                if (!sw) return device.status;
-                return swStatusToDeviceStatus(sw.status);
-              };
-
-              const deviceStatuses = siteDevices.map(d => getEffectiveStatus(d));
-              const siteStatus = deviceStatuses.includes('critical')
-                ? 'critical'
-                : deviceStatuses.includes('warning')
-                ? 'warning'
-                : deviceStatuses.includes('unknown')
-                ? 'unknown'
-                : 'healthy';
+              const deviceStatuses = siteDevices.map(device => device.status);
+              const siteStatus = deviceStatuses.includes('critical') || deviceStatuses.includes('offline') ? 'critical'
+                : deviceStatuses.includes('warning') ? 'warning' : deviceStatuses.includes('healthy') ? 'healthy' : 'unknown';
 
               return (
                 <li key={site.facilityId}>
                   {/* Site Header */}
                   <button
                     onClick={() => toggleSiteExpanded(site.facilityId)}
+                    aria-expanded={isExpanded}
                     className="w-full flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-100 text-left"
                   >
                     {isExpanded ? (
@@ -155,7 +126,7 @@ export default function SiteTree() {
                       {siteDevices.map((device) => (
                         <li key={device.id}>
                           <button
-                            onClick={() => selectDevice(device.id)}
+                            data-device={device.id} onClick={() => selectDevice(device.id)}
                             className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-left transition-colors ${
                               selectedDeviceId === device.id
                                 ? 'bg-blue-50 border-l-2 border-blue-500'
@@ -166,7 +137,7 @@ export default function SiteTree() {
                             <span className="text-sm text-slate-600 truncate flex-1">
                               {device.name}
                             </span>
-                            <StatusIndicator status={getEffectiveStatus(device)} size="sm" />
+                            <StatusIndicator status={device.status} size="sm" />
                           </button>
                         </li>
                       ))}

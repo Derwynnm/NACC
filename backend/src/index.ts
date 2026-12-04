@@ -1,146 +1,87 @@
-/**
- * Express API server entry point.
- *
- * Sets up the HTTP server with:
- *  - CORS middleware (origins from .env CORS_ORIGINS)
- *  - JSON body parsing and request logging
- *  - Public auth routes (login/logout/me) and health check
- *  - Protected API routes behind requireAuth middleware
- *  - Socket.io WebSocket server for real-time status updates
- *  - Status monitor that polls SolarWinds and emits device change events
- */
 import express from 'express';
-import { createServer } from 'http';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
 import { config, validateConfig } from './config/env';
 import routes from './routes';
-import { login, logout, getCurrentUser, requireAuth } from './middleware/auth';
-import { statusMonitorService } from './services/statusMonitor.service';
+import { handleErrors, ApiError, sendError } from './lib/api';
+import { login, mockLogin, logout, getCurrentUser, requireAuth, requireWriteOrigin, getSession, sessionToken, isAllowedOrigin } from './middleware/auth';
+import { startStatusMonitor } from './services/statusMonitor.service';
 
-// Validate configuration on startup
-validateConfig();
-
-const app = express();
-
-// Middleware — CORS origins loaded from config (see .env CORS_ORIGINS)
-app.use(cors({
-  origin: config.corsOrigins,
-  credentials: true,
-}));
-app.use(express.json());
-
-// Request logging — timestamp, method, and path for every incoming request
-app.use((req, _res, next) => {
-  console.log(`${new Date().toISOString()} ${req.method} ${req.path}`);
-  next();
-});
-
-// Auth routes (public — no requireAuth)
-app.post('/api/auth/login', login);
-app.post('/api/auth/logout', logout);
-app.get('/api/auth/me', getCurrentUser);
-
-// Health check (public) — tests connectivity to NetBox, SolarWinds, and Ansible
-app.get('/api/health', async (_req, res) => {
-  const { netboxService } = await import('./services/netbox.service');
-  const { solarwindsService } = await import('./services/solarwinds.service');
-  const { ansibleService } = await import('./services/ansible.service');
-
-  const [netboxOk, solarwindsOk, ansibleOk] = await Promise.all([
-    netboxService.testConnection().catch(() => false),
-    solarwindsService.testConnection().catch(() => false),
-    ansibleService.testConnection().catch(() => false),
-  ]);
-
-  const allHealthy = netboxOk && solarwindsOk && ansibleOk;
-
-  res.status(allHealthy ? 200 : 503).json({
-    success: allHealthy,
-    services: {
-      netbox: { status: netboxOk ? 'healthy' : 'unhealthy' },
-      solarwinds: { status: solarwindsOk ? 'healthy' : 'unhealthy' },
-      ansible: { status: ansibleOk ? 'healthy' : 'unhealthy' },
-    },
-    timestamp: new Date().toISOString(),
-  });
-});
-
-// Protected API routes — everything under /api requires a valid auth token
-app.use('/api', requireAuth, routes);
-
-// Root endpoint — API info and available endpoints
-app.get('/', (_req, res) => {
-  res.json({
-    name: `${config.app.name} API`,
-    version: '1.0.0',
-    endpoints: {
-      health: '/api/health',
-      dashboard: '/api/dashboard',
-      netbox: '/api/netbox/*',
-      solarwinds: '/api/solarwinds/*',
-      automation: '/api/automation/*',
-    },
-  });
-});
-
-// Global error handler
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  console.error('Unhandled error:', err);
-  res.status(500).json({
-    success: false,
-    error: 'Internal server error',
-  });
-});
-
-// Create HTTP server and attach Socket.io for real-time device status updates
-const httpServer = createServer(app);
-const io = new SocketIOServer(httpServer, {
-  cors: {
-    origin: config.corsOrigins,
-    credentials: true,
-  },
-});
-
-io.on('connection', (socket) => {
-  console.log(`[WebSocket] Client connected: ${socket.id}`);
-  socket.on('disconnect', () => {
-    console.log(`[WebSocket] Client disconnected: ${socket.id}`);
-  });
-});
-
-// Start status monitor — polls SolarWinds every 30s and emits WebSocket events on changes
-statusMonitorService.start(30000, (event) => {
-  io.emit(event.type, event);
-  if (event.currentStatus === 'down') {
-    io.emit('device:critical', {
-      deviceIp: event.deviceIp,
-      deviceName: event.deviceName,
-      status: event.currentStatus,
-      timestamp: new Date().toISOString(),
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    const id = randomUUID();
+    res.locals.requestId = id;
+    res.set({
+      'X-Request-ID': id,
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
     });
+    next();
+  });
+
+  app.use('/api', cors({ origin: config.corsOrigins, credentials: true }), (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  app.use('/api', requireWriteOrigin, express.json({ limit: '16kb' }));
+  app.get('/api/health', (_req, res) => res.json({ success: true, ...(config.mockGuest ? { mockGuest: true } : {}) }));
+  app.post('/api/auth/demo', mockLogin);
+  app.post('/api/auth/login', login);
+  app.post('/api/auth/logout', logout);
+  app.get('/api/auth/me', requireAuth, getCurrentUser);
+  app.use('/api', requireAuth, routes);
+  app.use('/api', (_req, res) => sendError(res, new ApiError(404, 'NOT_FOUND', 'Endpoint not found')));
+  if (process.env.NACC_SERVE_FRONTEND === 'true') {
+    app.use(express.static(path.resolve(__dirname, '../../frontend/dist'), { dotfiles: 'deny' }));
+  } else {
+    app.get('/', (_req, res) => res.json({ name: 'NACC API', version: '2.0.0' }));
   }
-});
+  app.use(handleErrors);
 
-// Start server
-httpServer.listen(config.port, () => {
-  console.log(`
-  ============================================================
-    ${config.app.name} API Server
-  ============================================================
-    Server:    http://localhost:${config.port}
-    WebSocket: enabled on same port
+  const httpServer = createServer(app);
+  const io = new SocketIOServer(httpServer, {
+    cors: { origin: config.corsOrigins, credentials: true },
+    maxHttpBufferSize: 8192,
+    allowRequest: (req, callback) => callback(null, isAllowedOrigin(req.headers.origin) &&
+      req.headers['sec-fetch-site'] !== 'cross-site' && Boolean(getSession(sessionToken(req.headers.cookie)))),
+  });
+  io.use((socket, next) => {
+    const token = sessionToken(socket.request.headers.cookie);
+    if (!getSession(token)) return next(new Error('Authentication required'));
+    socket.data.sessionToken = token;
+    next();
+  });
+  const authorized = () => [...io.sockets.sockets.values()].filter(socket => {
+    if (getSession(socket.data.sessionToken)) return true;
+    socket.disconnect(true);
+    return false;
+  });
+  const sweep = setInterval(authorized, 5000);
+  sweep.unref();
+  const stop = startStatusMonitor(event => {
+    for (const socket of authorized()) {
+      socket.emit('device:status-change', event);
+      if (event.currentStatus === 'critical') socket.emit('device:critical', event);
+    }
+  });
+  httpServer.on('close', () => {
+    clearInterval(sweep);
+    stop();
+  });
 
-    Endpoints:
-      GET  /api/health          - Service health check
-      GET  /api/dashboard       - Dashboard summary
-      GET  /api/netbox/sites    - List sites
-      GET  /api/netbox/devices  - List devices
-      GET  /api/solarwinds/...  - SolarWinds device data
-      POST /api/automation/run  - Trigger playbook
-  ============================================================
-  `);
-});
+  return { app, httpServer, io };
+}
 
-export { io };
-export default app;
+if (require.main === module) {
+  validateConfig();
+  const { httpServer } = createApp();
+  httpServer.listen(config.port, config.host, () => {
+    console.info(JSON.stringify({ event: 'server_started', port: config.port, mode: config.mock ? 'mock' : 'live' }));
+  });
+}

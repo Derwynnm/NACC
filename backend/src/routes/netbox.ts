@@ -1,154 +1,42 @@
-/**
- * NetBox proxy routes -- translates NetBox API responses into the simplified
- * DeviceNode/SiteNode format consumed by the frontend.
- */
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
+import { ApiError, positiveId, route } from '../lib/api';
 import { netboxService } from '../services/netbox.service';
+import { inventoryWithHealth } from '../services/monitoring.service';
 
 const router = Router();
 
-/**
- * GET /api/netbox/sites
- * Get all sites with device counts
- */
-router.get('/sites', async (_req: Request, res: Response) => {
-  try {
-    const sites = await netboxService.getSiteNodes();
-    res.json({ success: true, data: sites });
-  } catch (error) {
-    console.error('Failed to get sites:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch sites from NetBox',
-    });
+router.get('/sites', route(async (_req, res) => {
+  res.json({ success: true, data: await netboxService.getSiteNodes() });
+}));
+
+router.get('/sites/:facilityId', route(async (req, res) => {
+  const site = (await netboxService.getSiteNodes()).find(site => site.facilityId === req.params.facilityId.toUpperCase());
+  if (!site) throw new ApiError(404, 'SITE_NOT_FOUND', 'Site not found');
+  res.json({ success: true, data: site });
+}));
+
+router.get(['/devices', '/sites/:facilityId/devices'], route(async (req, res) => {
+  const facility = req.params.facilityId ?? req.query.facility;
+  if (facility !== undefined && (typeof facility !== 'string' || facility.length > 80)) {
+    throw new ApiError(400, 'INVALID_FACILITY', 'Invalid facility filter');
   }
-});
+  const devices = await inventoryWithHealth();
+  res.json({ success: true, data: facility ? devices.filter(device => device.facilityId === facility.toUpperCase()) : devices });
+}));
 
-/**
- * GET /api/netbox/sites/:facilityId
- * Get site by facility ID (3-letter code)
- */
-router.get('/sites/:facilityId', async (req: Request, res: Response) => {
-  try {
-    const { facilityId } = req.params;
-    const site = await netboxService.getSiteByFacilityId(facilityId);
+router.get('/devices/:id/ipam', route(async (req, res) => {
+  res.json({ success: true, data: await netboxService.getIpam(positiveId(req.params.id)) });
+}));
 
-    if (!site) {
-      res.status(404).json({
-        success: false,
-        error: `Site with facility ID '${facilityId}' not found`,
-      });
-      return;
-    }
-
-    res.json({ success: true, data: site });
-  } catch (error) {
-    console.error('Failed to get site:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch site from NetBox',
-    });
-  }
-});
-
-/**
- * GET /api/netbox/devices
- * Get all devices
- */
-router.get('/devices', async (req: Request, res: Response) => {
-  try {
-    const { facility } = req.query;
-
-    // Always get transformed DeviceNodes
-    let devices = await netboxService.getDeviceNodes();
-
-    // Filter by facility if provided
-    if (facility) {
-      const facilityUpper = (facility as string).toUpperCase();
-      devices = devices.filter(d => d.facilityId === facilityUpper);
-    }
-
-    res.json({ success: true, data: devices });
-  } catch (error) {
-    console.error('Failed to get devices:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch devices from NetBox',
-    });
-  }
-});
-
-/**
- * GET /api/netbox/devices/:id
- * Get device by ID (transformed to DeviceNode format)
- */
-router.get('/devices/:id', async (req: Request, res: Response) => {
-  try {
-    const id = parseInt(req.params.id, 10);
-    const device = await netboxService.getDeviceNodeById(id);
-
-    if (!device) {
-      res.status(404).json({
-        success: false,
-        error: `Device with ID ${id} not found`,
-      });
-      return;
-    }
-
-    // Safety transformation - ensure all fields are flat strings, not objects
-    // This handles cases where the service might return raw NetBox data
-    const safeDevice = {
-      id: device.id,
-      name: String(device.name || 'Unknown'),
-      ip: typeof device.ip === 'object'
-        ? (device.ip as { address?: string })?.address?.split('/')[0] || ''
-        : String(device.ip || ''),
-      deviceType: typeof device.deviceType === 'object'
-        ? (device.deviceType as { model?: string })?.model || 'Unknown'
-        : String(device.deviceType || 'Unknown'),
-      role: typeof device.role === 'object'
-        ? (device.role as { name?: string })?.name || 'Unknown'
-        : String(device.role || 'Unknown'),
-      facilityId: String(device.facilityId || ''),
-      siteName: typeof device.siteName === 'object'
-        ? (device.siteName as { name?: string })?.name || 'Unknown'
-        : String(device.siteName || 'Unknown'),
-      status: device.status || 'unknown',
-      healthScore: device.healthScore,
-      issueCount: device.issueCount,
-    };
-
-    res.json({ success: true, data: safeDevice });
-  } catch (error) {
-    console.error('Failed to get device:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch device from NetBox',
-    });
-  }
-});
-
-/**
- * GET /api/netbox/sites/:facilityId/devices
- * Get devices for a specific site
- */
-router.get('/sites/:facilityId/devices', async (req: Request, res: Response) => {
-  try {
-    const { facilityId } = req.params;
-    const facilityUpper = facilityId.toUpperCase();
-
-    // Get transformed DeviceNodes and filter by facility
-    const allDevices = await netboxService.getDeviceNodes();
-    const devices = allDevices.filter(d => d.facilityId === facilityUpper);
-
-    res.json({ success: true, data: devices });
-  } catch (error) {
-    console.error('Failed to get devices for site:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch devices from NetBox',
-    });
-  }
-});
+router.get('/devices/:id', route(async (req, res) => {
+  const id = positiveId(req.params.id);
+  const devices = await inventoryWithHealth();
+  const monitored = devices.find(device => device.id === id);
+  if (monitored) return res.json({ success: true, data: monitored });
+  const device = await netboxService.getDeviceNodeById(id);
+  if (!device) throw new ApiError(404, 'DEVICE_NOT_FOUND', 'Device not found');
+  const { ip, ...safe } = device;
+  return res.json({ success: true, data: { ...safe, healthSource: null } });
+}));
 
 export default router;

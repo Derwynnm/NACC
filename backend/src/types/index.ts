@@ -61,6 +61,7 @@ export interface NetBoxDevice {
     id: number;
     address: string;
   };
+  primary_ip6?: { id: number; address: string };
   serial: string;
   custom_fields?: Record<string, unknown>;
 }

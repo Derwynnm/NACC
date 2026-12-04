@@ -1,99 +1,89 @@
-/**
- * Python script execution service.
- *
- * Runs Python scripts directly on the Linux host by shelling out via bash.
- * Scripts receive the device IP as their first positional argument and must:
- *   - Print all output to stdout (appears in the frontend terminal)
- *   - Exit 0 on success, non-zero on failure
- *   - Be located in PYTHON_SCRIPTS_PATH (default /opt/nacc/scripts/python)
- *
- * Returns the same ExecResult shape as AnsibleService so the automation
- * router can treat both services interchangeably.
- */
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { execFile } from 'node:child_process';
+import { isIP } from 'node:net';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { config } from '../config/env';
+import { ApiError } from '../lib/api';
+import { redact, runningConfigSummary } from '../lib/redact';
 
-const execAsync = promisify(exec);
+const runFile = promisify(execFile);
+export const commands = {
+  show_running: 'Get a redacted running configuration summary',
+  show_version: 'Get device version and hardware info',
+  show_interfaces: 'Get interface status and statistics',
+  show_vlan: 'Get VLAN configuration',
+  show_power_inline: 'Get PoE power inline status',
+  backup_config: 'Back up the running configuration to Gitea',
+};
 
-interface ExecResult {
-  success: boolean;
-  stdout: string;
-  stderr: string;
-  exitCode: number;
+export type Command = keyof typeof commands;
+export const isCommand = (name: unknown): name is Command => typeof name === 'string' && Object.hasOwn(commands, name);
+type BackupTarget = { facility: string; name: string };
+const safeSegment = (value: string) => value.length <= 128 && /^[\w .-]+$/.test(value) && !['.', '..'].includes(value.trim());
+
+function childEnv(backup = false): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    LANG: 'C.UTF-8',
+    NACC_MANAGED_CHILD: 'true',
+    NETWORK_USERNAME: config.network.username,
+    NETWORK_PASSWORD: config.network.password,
+    NETWORK_SECRET: config.network.secret,
+    NETWORK_SSH_KNOWN_HOSTS: config.python.knownHosts,
+    REQUESTS_CA_BUNDLE: process.env.REQUESTS_CA_BUNDLE,
+    SSL_CERT_FILE: process.env.SSL_CERT_FILE,
+  };
+  if (backup) {
+    env.GITEA_URL = config.gitea.url;
+    env.GITEA_TOKEN = config.gitea.token;
+    env.GITEA_BACKUP_REPO = config.gitea.backupRepo;
+  }
+  return env;
 }
 
-class PythonService {
-  /**
-   * Execute a shell command and capture output.
-   * Mirrors the exec pattern from AnsibleService exactly.
-   */
-  private async exec(command: string): Promise<ExecResult> {
+export class PythonService {
+  async available() {
+    if (config.mock) return true;
     try {
-      console.log(`[Python] Running: ${command}`);
-
-      const { stdout, stderr } = await execAsync(
-        `bash -c "${command.replace(/"/g, '\\"')}"`,
-        {
-          timeout: 120000,            // 2-minute timeout, same as Ansible
-          maxBuffer: 10 * 1024 * 1024, // 10MB buffer for large show outputs
-        }
-      );
-
-      return {
-        success: true,
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
-        exitCode: 0,
-      };
-    } catch (error: any) {
-      console.error(`[Python] Command failed:`, error.message);
-      return {
-        success: false,
-        stdout: error.stdout?.trim() || '',
-        stderr: error.stderr?.trim() || error.message,
-        exitCode: error.code || 1,
-      };
+      await runFile(config.python.executable, ['-I', '-c', 'import netmiko, requests, dotenv'], {
+        env: { PATH: process.env.PATH }, timeout: 3000, maxBuffer: 16_384,
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  /**
-   * Execute a Python show/backup script.
-   * Resolves to PYTHON_SCRIPTS_PATH/<scriptName>.py and passes deviceIp as argv[1].
-   * Environment variables from .env (NETWORK_USERNAME, NETWORK_PASSWORD, GITEA_TOKEN, etc.)
-   * are automatically inherited by the child process.
-   */
-  async runScript(scriptName: string, deviceIp: string, extraArgs?: string[]): Promise<ExecResult> {
-    const scriptPath = `${config.python.scriptsPath}/${scriptName}.py`;
-    const args = extraArgs && extraArgs.length > 0
-      ? ' ' + extraArgs.map(a => `"${a.replace(/"/g, '\\"')}"`).join(' ')
-      : '';
-    return this.exec(`python3 ${scriptPath} ${deviceIp}${args}`);
-  }
-
-  /**
-   * Verify python3 is available on the host.
-   */
-  async checkPython(): Promise<{ available: boolean; version?: string }> {
-    const result = await this.exec('python3 --version');
-    return {
-      available: result.success,
-      version: result.stdout || result.stderr,
-    };
-  }
-
-  /**
-   * Verify the scripts directory exists and is readable.
-   */
-  async checkScriptsPath(): Promise<{ accessible: boolean; path: string }> {
-    const scriptsPath = config.python.scriptsPath;
-    const result = await this.exec(`test -d ${scriptsPath} && echo "ok"`);
-    return {
-      accessible: result.success && result.stdout === 'ok',
-      path: scriptsPath,
-    };
+  async runScript(command: Command, address: string, target?: BackupTarget) {
+    if (!isCommand(command) || !isIP(address)) {
+      throw new ApiError(400, 'INVALID_COMMAND_TARGET', 'Invalid command or device target');
+    }
+    const backup = command === 'backup_config';
+    if (backup && (!target || !safeSegment(target.facility) || !safeSegment(target.name))) {
+      throw new ApiError(400, 'INVALID_BACKUP_PATH', 'Inventory does not contain a valid backup destination');
+    }
+    if (config.mock) return { success: true, output: backup ? 'Mock Gitea backup completed' : `Mock output for ${commands[command]}` };
+    if (!config.network.username || !config.network.password || !config.python.knownHosts) {
+      throw new ApiError(503, 'AUTOMATION_DISABLED', 'Device access is not configured');
+    }
+    if (backup && (!config.gitea.url || !config.gitea.token || !/^[\w.-]+\/[\w.-]+$/.test(config.gitea.backupRepo))) {
+      throw new ApiError(503, 'BACKUP_DISABLED', 'Gitea backup is not configured');
+    }
+    const args = ['-I', path.join(config.python.scriptsPath, `${command}.py`), address];
+    if (backup && target) args.push(target.facility, target.name);
+    try {
+      const { stdout } = await runFile(config.python.executable, args, {
+        shell: false, env: childEnv(backup), timeout: 120_000, killSignal: 'SIGKILL',
+        maxBuffer: 1024 * 1024, cwd: config.python.scriptsPath,
+      });
+      const output = command === 'show_running' ? runningConfigSummary(stdout) : stdout;
+      return { success: true, output: redact(output.trim()).slice(0, 64 * 1024) };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return { success: false, error: code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'Command output limit exceeded' :
+        (error as { killed?: boolean }).killed ? 'Command timed out' : 'Command execution failed' };
+    }
   }
 }
 
-// Singleton export, mirroring the ansibleService pattern
 export const pythonService = new PythonService();

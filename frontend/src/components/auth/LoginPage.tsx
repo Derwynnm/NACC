@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import type { Role } from '../../store/authStore';
 import { Lock, User, AlertCircle, Loader2 } from 'lucide-react';
 
 interface LoginPageProps {
-  onLogin: (token: string, username: string) => void;
+  onLogin: (user: { username: string; role: Role }) => void;
 }
 
 export default function LoginPage({ onLogin }: LoginPageProps) {
@@ -11,22 +12,27 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const [mockGuest, setMockGuest] = useState(false);
+  useEffect(() => {
+    fetch('/api/health').then(response => response.json()).then(data => setMockGuest(data.mockGuest === true)).catch(() => {});
+  }, []);
+
+  const signIn = async (demo = false) => {
     setError('');
     setLoading(true);
 
     try {
-      const response = await fetch('/api/auth/login', {
+      const response = await fetch(demo ? '/api/auth/demo' : '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: demo ? undefined : JSON.stringify({ username, password }),
+        signal: AbortSignal.timeout(7000),
       });
 
       const data = await response.json();
 
       if (data.success) {
-        onLogin(data.data.token, data.data.username);
+        onLogin(data.data);
       } else {
         setError(data.error || 'Login failed');
       }
@@ -50,7 +56,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
         </div>
 
         {/* Login Form */}
-        <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-2xl p-8">
+        <form onSubmit={event => { event.preventDefault(); signIn(); }} className="bg-white rounded-xl shadow-2xl p-8">
           <h2 className="text-xl font-semibold text-slate-800 mb-6">Sign In</h2>
 
           {error && (
@@ -69,6 +75,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
                 <User className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
                 <input
                   id="username"
+                  autoComplete="username"
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
@@ -88,6 +95,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
                 <input
                   id="password"
+                  autoComplete="current-password"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -113,6 +121,10 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
               'Sign In'
             )}
           </button>
+          {mockGuest && <button type="button" onClick={() => signIn(true)} disabled={loading}
+            className="mt-3 w-full rounded-lg border border-slate-300 py-2.5 font-medium text-slate-700 hover:bg-slate-100">
+            Explore mock dashboard
+          </button>}
         </form>
 
         {/* Footer */}

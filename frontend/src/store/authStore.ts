@@ -1,78 +1,38 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { useCommandStore } from './commandStore';
+import { useUIStore } from './uiStore';
+
+export type Role = 'viewer' | 'operator' | 'admin';
+type User = { username: string; role: Role };
 
 interface AuthState {
-  token: string | null;
-  username: string | null;
-  isAuthenticated: boolean;
-  login: (token: string, username: string) => void;
-  logout: () => void;
-  checkAuth: () => Promise<boolean>;
+  user: User | null;
+  login: (user: User) => void;
+  logout: () => Promise<void>;
+  checkAuth: () => Promise<void>;
+  clearSession: () => void;
 }
 
-export const useAuthStore = create<AuthState>()(
-  persist(
-    (set, get) => ({
-      token: null,
-      username: null,
-      isAuthenticated: false,
-
-      login: (token: string, username: string) => {
-        set({ token, username, isAuthenticated: true });
-      },
-
-      logout: async () => {
-        const token = get().token;
-        if (token) {
-          try {
-            await fetch('/api/auth/logout', {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-            });
-          } catch (error) {
-            console.error('Logout error:', error);
-          }
-        }
-        set({ token: null, username: null, isAuthenticated: false });
-      },
-
-      checkAuth: async () => {
-        const token = get().token;
-        if (!token) {
-          set({ isAuthenticated: false });
-          return false;
-        }
-
-        try {
-          const response = await fetch('/api/auth/me', {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            if (data.success) {
-              set({ username: data.data.username, isAuthenticated: true });
-              return true;
-            }
-          }
-
-          // Token invalid or expired
-          set({ token: null, username: null, isAuthenticated: false });
-          return false;
-        } catch (error) {
-          console.error('Auth check error:', error);
-          set({ token: null, username: null, isAuthenticated: false });
-          return false;
-        }
-      },
-    }),
-    {
-      name: 'nacc-auth',
-      partialize: (state) => ({ token: state.token, username: state.username }),
+export const useAuthStore = create<AuthState>((set, get) => ({
+  user: null,
+  login: user => set({ user }),
+  clearSession: () => {
+    useCommandStore.getState().clearCommands();
+    useUIStore.getState().selectDevice(null);
+    set({ user: null });
+  },
+  logout: async () => {
+    const response = await fetch('/api/auth/logout', { method: 'POST', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error('Could not sign out');
+    get().clearSession();
+  },
+  checkAuth: async () => {
+    localStorage.removeItem('nacc-auth');
+    try {
+      const response = await fetch('/api/auth/me', { signal: AbortSignal.timeout(5000) });
+      if (response.ok) get().login((await response.json()).data);
+    } catch {
+      get().clearSession();
     }
-  )
-);
+  },
+}));

@@ -1,11 +1,5 @@
-/**
- * Axios HTTP client with auth interceptor and React Query hooks for all API endpoints.
- * Hooks are organized by domain: Dashboard, Sites, Devices, SolarWinds, Automation, Health.
- *
- * Auth tokens are read from localStorage ('nacc-auth') and injected via request interceptor.
- * A 401 response interceptor clears auth and forces re-login.
- */
 import axios from 'axios';
+import { useAuthStore } from '../store/authStore';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
   ApiResponse,
@@ -20,36 +14,15 @@ import type {
 
 const api = axios.create({
   baseURL: '/api',
-  timeout: 30000,
+  timeout: 30_000,
 });
 
-// Add auth token to requests
-api.interceptors.request.use((config) => {
-  const authData = localStorage.getItem('nacc-auth');
-  if (authData) {
-    try {
-      const { state } = JSON.parse(authData);
-      if (state?.token) {
-        config.headers.Authorization = `Bearer ${state.token}`;
-      }
-    } catch (e) {
-      // Invalid auth data
-    }
-  }
-  return config;
-});
-
-// Handle 401 responses
 api.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      // Clear auth and reload to show login
-      localStorage.removeItem('nacc-auth');
-      window.location.reload();
-    }
+  response => response,
+  error => {
+    if (error.response?.status === 401) useAuthStore.getState().clearSession();
     return Promise.reject(error);
-  }
+  },
 );
 
 // Dashboard
@@ -100,73 +73,55 @@ export function useDevice(id: number) {
   });
 }
 
-// SolarWinds Bulk Health (all devices, IP-keyed map)
-export function useSWBulkHealth() {
-  return useQuery({
-    queryKey: ['swBulkHealth'],
-    queryFn: async () => {
-      const { data } = await api.get<ApiResponse<SWDeviceHealth[]>>('/solarwinds/health/bulk');
-      const map: Record<string, SWDeviceHealth> = {};
-      if (data.data) {
-        for (const h of data.data) {
-          map[h.ipAddress] = h;
-        }
-      }
-      return map;
-    },
-    refetchInterval: 30000,
-  });
-}
-
 // SolarWinds Device Health
-export function useSWDeviceHealth(ip: string) {
+export function useSWDeviceHealth(deviceId: number) {
   return useQuery({
-    queryKey: ['swDeviceHealth', ip],
+    queryKey: ['swDeviceHealth', deviceId],
     queryFn: async () => {
-      const { data } = await api.get<ApiResponse<SWDeviceHealth>>(`/solarwinds/devices/${ip}/health`);
+      const { data } = await api.get<ApiResponse<SWDeviceHealth>>(`/solarwinds/devices/${deviceId}/health`);
       return data.data;
     },
-    enabled: !!ip,
+    enabled: !!deviceId,
     refetchInterval: 30000,
   });
 }
 
 // SolarWinds Device Logs (unified events + alerts)
-export function useSWDeviceLogs(ip: string, startTime?: string, endTime?: string, limit?: number) {
+export function useSWDeviceLogs(deviceId: number, startTime?: string, endTime?: string, limit?: number) {
   return useQuery({
-    queryKey: ['swDeviceLogs', ip, startTime, endTime, limit],
+    queryKey: ['swDeviceLogs', deviceId, startTime, endTime, limit],
     queryFn: async () => {
       const params: Record<string, string | number> = {};
       if (startTime) params.startTime = startTime;
       if (endTime) params.endTime = endTime;
       if (limit) params.limit = limit;
-      const { data } = await api.get<ApiResponse<SWLogEntry[]>>(`/solarwinds/devices/${ip}/logs`, { params });
+      const { data } = await api.get<ApiResponse<SWLogEntry[]>>(`/solarwinds/devices/${deviceId}/logs`, { params });
       return data.data;
     },
-    enabled: !!ip,
+    enabled: !!deviceId,
     refetchInterval: 60000,
   });
 }
 
 // SolarWinds Device Syslogs
-export function useSWDeviceSyslogs(ip: string, startTime?: string, endTime?: string, limit?: number) {
+export function useSWDeviceSyslogs(deviceId: number, startTime?: string, endTime?: string, limit?: number) {
   return useQuery({
-    queryKey: ['swDeviceSyslogs', ip, startTime, endTime, limit],
+    queryKey: ['swDeviceSyslogs', deviceId, startTime, endTime, limit],
     queryFn: async () => {
       const params: Record<string, string | number> = {};
       if (startTime) params.startTime = startTime;
       if (endTime) params.endTime = endTime;
       if (limit) params.limit = limit;
-      const { data } = await api.get<ApiResponse<SWLogEntry[]>>(`/solarwinds/devices/${ip}/syslogs`, { params });
+      const { data } = await api.get<ApiResponse<SWLogEntry[]>>(`/solarwinds/devices/${deviceId}/syslogs`, { params });
       return data.data;
     },
-    enabled: !!ip,
+    enabled: !!deviceId,
     refetchInterval: 60000,
   });
 }
 
 // SolarWinds Recent Events (global, inventory devices only)
-export function useSWRecentEvents(limit?: number, startTime?: string) {
+export function useSWRecentEvents(limit?: number, startTime?: string, enabled = true) {
   return useQuery({
     queryKey: ['swRecentEvents', limit, startTime],
     queryFn: async () => {
@@ -176,12 +131,13 @@ export function useSWRecentEvents(limit?: number, startTime?: string) {
       const { data } = await api.get<ApiResponse<SWLogEntry[]>>('/solarwinds/events/recent', { params });
       return data.data;
     },
+    enabled: enabled,
     refetchInterval: 60000,
   });
 }
 
 // SolarWinds Recent Syslogs (Warning+ across all inventory devices)
-export function useSWRecentSyslogs(limit?: number, startTime?: string) {
+export function useSWRecentSyslogs(limit?: number, startTime?: string, enabled = true) {
   return useQuery({
     queryKey: ['swRecentSyslogs', limit, startTime],
     queryFn: async () => {
@@ -191,12 +147,13 @@ export function useSWRecentSyslogs(limit?: number, startTime?: string) {
       const { data } = await api.get<ApiResponse<SWLogEntry[]>>('/solarwinds/syslogs/recent', { params });
       return data.data;
     },
+    enabled: enabled,
     refetchInterval: 60000,
   });
 }
 
 // SolarWinds Site Events (aggregated for a facility)
-export function useSWSiteEvents(facilityId: string | null, startTime?: string, limit?: number) {
+export function useSWSiteEvents(facilityId: string | null, startTime?: string, limit?: number, enabled = true) {
   return useQuery({
     queryKey: ['swSiteEvents', facilityId, startTime, limit],
     queryFn: async () => {
@@ -209,7 +166,7 @@ export function useSWSiteEvents(facilityId: string | null, startTime?: string, l
       );
       return data.data;
     },
-    enabled: !!facilityId,
+    enabled: enabled && !!facilityId,
     refetchInterval: 60000,
   });
 }
@@ -237,24 +194,6 @@ export function useJobs(deviceId?: string) {
   });
 }
 
-export function useJob(jobId: string) {
-  return useQuery({
-    queryKey: ['job', jobId],
-    queryFn: async () => {
-      const { data } = await api.get<ApiResponse<AutomationJob>>(`/automation/jobs/${jobId}`);
-      return data.data;
-    },
-    enabled: !!jobId,
-    refetchInterval: (query) => {
-      // Stop polling when job is complete
-      if (query.state.data?.status === 'success' || query.state.data?.status === 'failed') {
-        return false;
-      }
-      return 2000; // Poll every 2 seconds while running
-    },
-  });
-}
-
 export function useRunPlaybook() {
   const queryClient = useQueryClient();
 
@@ -263,7 +202,7 @@ export function useRunPlaybook() {
       const { data } = await api.post<ApiResponse<AutomationJob>>('/automation/run', {
         deviceId,
         playbook,
-      });
+      }, { timeout: 150_000 });
       return data.data;
     },
     onSuccess: () => {
@@ -277,7 +216,7 @@ export function useBackupConfig() {
 
   return useMutation({
     mutationFn: async (deviceId: number) => {
-      const { data } = await api.post<ApiResponse<AutomationJob>>(`/automation/backup/${deviceId}`);
+      const { data } = await api.post<ApiResponse<AutomationJob>>(`/automation/backup/${deviceId}`, undefined, { timeout: 150_000 });
       return data.data;
     },
     onSuccess: () => {
@@ -290,8 +229,9 @@ export function useBackupConfig() {
 export function useHealthCheck() {
   return useQuery({
     queryKey: ['health'],
+    refetchInterval: 30_000,
     queryFn: async () => {
-      const { data } = await api.get('/health');
+      const { data } = await api.get('/status');
       return data;
     },
   });
