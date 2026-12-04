@@ -1,276 +1,156 @@
-import axios, { AxiosInstance } from 'axios';
+import axios, { type AxiosInstance } from 'axios';
+import { isIP } from 'node:net';
 import { config } from '../config/env';
+import { ApiError, invalidProviderResponse, providerDisabled } from '../lib/api';
+import { assertPage, MAX_PAGES, pageLimit, providerOptions, request, TtlCache } from '../lib/integrations';
+import { redact } from '../lib/redact';
+import { mockNetBox } from '../mocks/providers';
 import type { NetBoxSite, NetBoxDevice, SiteNode, DeviceNode } from '../types';
 
-interface NetBoxListResponse<T> {
-  count: number;
-  next: string | null;
-  previous: string | null;
-  results: T[];
+type Params = Record<string, string | number | undefined>;
+type NetBoxList<T> = { next: string | null; results: T[] };
+type AddressRecord = { id: number; address: string; family: { value: number }; status: { value: string } };
+const provider = 'NetBox';
+
+
+export function canonicalAddress(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const address = value.trim();
+  if (isIP(address) === 4) return address;
+  if (isIP(address) === 6 && !address.includes('%')) return new URL(`http://[${address}]`).hostname.slice(1, -1);
+  return '';
 }
 
-// Only access and distribution switches are relevant to this app;
-// excludes servers, firewalls, APs, etc. that clutter the device tree.
-const ALLOWED_DEVICE_ROLES = ['access-switch', 'distribution-switch'];
+export function managementAddress(device: NetBoxDevice): string {
+  const reference = device.primary_ip4 ?? device.primary_ip ?? device.primary_ip6;
+  return canonicalAddress(reference?.address?.split('/')[0]);
+}
 
-/**
- * NetBox REST API client.
- * Source of truth for device inventory — sites, devices, IPs, and roles.
- * Transforms raw NetBox responses into the SiteNode/DeviceNode shapes consumed by the frontend.
- */
-class NetBoxService {
+export class NetBoxService {
   private client: AxiosInstance;
+  private cache = new TtlCache(30_000);
+  readonly enabled: boolean;
 
-  constructor() {
-    this.client = axios.create({
-      baseURL: `${config.netbox.url}/api`,
-      headers: {
-        Authorization: `Token ${config.netbox.token}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      timeout: 30000,
+  constructor(private settings: Pick<typeof config.netbox, 'url' | 'token' | 'authScheme'> & { roles?: string[] } = config.netbox, private mock = config.mock, client?: AxiosInstance) {
+    this.enabled = mock || Boolean(settings.url && settings.token);
+    this.client = client ?? axios.create({
+      baseURL: `${settings.url}/api`,
+      headers: { Authorization: `${settings.authScheme} ${settings.token}`, Accept: 'application/json' },
+      ...providerOptions,
     });
   }
 
-  /**
-   * Get all sites from NetBox
-   */
-  async getSites(): Promise<NetBoxSite[]> {
-    const response = await this.client.get<NetBoxListResponse<NetBoxSite>>('/dcim/sites/', {
-      params: {
-        limit: 1000, // Get all sites
-      },
-    });
-    return response.data.results;
+  private read<T>(url: string, params?: Params, signal?: AbortSignal): Promise<T> {
+    if (!this.enabled) throw providerDisabled(provider);
+    if (this.mock) return Promise.resolve(mockNetBox(url, params) as T);
+    return request<T>(this.client, provider, { url, params, ...(signal ? { signal } : {}) });
   }
 
-  /**
-   * Get site by facility ID (3-letter code)
-   */
-  async getSiteByFacilityId(facilityId: string): Promise<NetBoxSite | null> {
-    const response = await this.client.get<NetBoxListResponse<NetBoxSite>>('/dcim/sites/', {
-      params: {
-        facility: facilityId,
-      },
-    });
-    return response.data.results[0] || null;
-  }
-
-  /**
-   * Get all devices from NetBox (filtered by Access Switch and Distribution Switch roles)
-   */
-  async getDevices(params?: {
-    site_id?: number;
-    facility?: string;
-    role?: string;
-    status?: string;
-    limit?: number;
-    offset?: number;
-    includeAllRoles?: boolean; // Set to true to bypass role filtering
-  }): Promise<NetBoxDevice[]> {
-    // If a specific role is requested or includeAllRoles is true, use that
-    if (params?.role || params?.includeAllRoles) {
-      const response = await this.client.get<NetBoxListResponse<NetBoxDevice>>('/dcim/devices/', {
-        params: {
-          limit: params?.limit || 1000,
-          offset: params?.offset || 0,
-          site_id: params?.site_id,
-          role: params?.role,
-          status: params?.status,
-        },
-      });
-      return response.data.results;
-    }
-
-    // Otherwise, fetch devices for each allowed role and combine
-    const allDevices: NetBoxDevice[] = [];
-
-    for (const role of ALLOWED_DEVICE_ROLES) {
-      try {
-        const response = await this.client.get<NetBoxListResponse<NetBoxDevice>>('/dcim/devices/', {
-          params: {
-            limit: params?.limit || 1000,
-            offset: params?.offset || 0,
-            site_id: params?.site_id,
-            role: role,
-            status: params?.status || 'active', // Only active devices
-          },
-        });
-        allDevices.push(...response.data.results);
-      } catch (error) {
-        console.error(`Failed to fetch devices with role ${role}:`, error);
+  private list<T>(endpoint: string, params: Params = {}): Promise<T[]> {
+    return this.cache.get(JSON.stringify([endpoint, params]), async () => {
+      const results: T[] = [];
+      const deadline = AbortSignal.timeout(24_000);
+      const visited = new Set<string>();
+      const base = new URL(`${this.mock ? 'http://localhost' : this.settings.url}/api${endpoint}`);
+      let url = endpoint;
+      let query: Params | undefined = { limit: 100, ...params };
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const data: NetBoxList<T> = await this.read(url, query, deadline);
+        assertPage<T>(data?.results, provider);
+        results.push(...data.results);
+        if (data.next === null) return results;
+        if (typeof data.next !== 'string' || !data.next || !data.results.length) throw invalidProviderResponse(provider);
+        let next: URL;
+        try { next = new URL(data.next, base); } catch { throw invalidProviderResponse(provider); }
+        if (next.origin !== base.origin || next.pathname !== base.pathname || next.username || next.password ||
+            next.hash || visited.has(next.href)) throw invalidProviderResponse(provider);
+        visited.add(next.href);
+        url = endpoint + next.search;
+        query = undefined;
       }
-    }
-
-    return allDevices;
+      return pageLimit(provider);
+    });
   }
 
-  /**
-   * Get raw device by ID (NetBox format)
-   */
-  async getDeviceById(id: number): Promise<NetBoxDevice | null> {
+  getSites() { return this.list<NetBoxSite>('/dcim/sites/'); }
+
+  async getSiteByFacilityId(facility: string) {
+    const sites = await this.getSites();
+    return sites.find(site => site.facility?.toUpperCase() === facility.toUpperCase()) ?? null;
+  }
+
+  async getDevices(params: { site_id?: number; role?: string; status?: string } = {}) {
+    const roles = params.role ? [params.role] : this.settings.roles ?? config.netbox.roles;
+    const pages = await Promise.all(roles.map(role => this.list<NetBoxDevice>('/dcim/devices/', {
+      ...params, role, status: params.status ?? 'active',
+    })));
+    return [...new Map(pages.flat().map(device => [device.id, device])).values()];
+  }
+
+  private async detail<T>(endpoint: string): Promise<T | null> {
     try {
-      const response = await this.client.get<NetBoxDevice>(`/dcim/devices/${id}/`);
-      return response.data;
+      return await this.read<T>(endpoint);
     } catch (error) {
-      console.error(`Failed to get device ${id}:`, error);
-      return null;
+      if (error instanceof ApiError && error.upstreamStatus === 404) return null;
+      throw error;
     }
   }
 
-  /**
-   * Get device by ID transformed to DeviceNode format for UI
-   */
-  async getDeviceNodeById(id: number): Promise<DeviceNode | null> {
+  getDeviceById(id: number) {
+    return this.detail<NetBoxDevice>(`/dcim/devices/${id}/`);
+  }
+
+  async getDeviceNodeById(id: number) {
+    const [device, sites] = await Promise.all([this.getDeviceById(id), this.getSites()]);
+    return device ? this.toDeviceNode(device, this.facilities(sites).get(device.site?.id)) : null;
+  }
+
+  async getIpam(id: number) {
     const device = await this.getDeviceById(id);
-    if (!device) return null;
-
-    const rawFacilityId = device.site?.facility || device.site?.slug || '';
-    const facilityId = rawFacilityId.toUpperCase();
-
+    if (!device) throw new ApiError(404, 'DEVICE_NOT_FOUND', 'Device not found');
+    const reference = device.primary_ip4 ?? device.primary_ip ?? device.primary_ip6;
+    if (!reference?.id) return null;
+    const record = await this.cache.get(`ipam:${reference.id}`, () => this.detail<AddressRecord>(`/ipam/ip-addresses/${reference.id}/`));
+    if (!record) return null;
     return {
-      id: device.id,
-      name: device.name,
-      ip: device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0] || '',
-      deviceType: device.device_type?.model || 'Unknown',
-      role: device.role?.name || 'Unknown',
-      facilityId,
-      siteName: device.site?.name || 'Unknown',
-      status: this.mapNetBoxStatus(device.status?.value || 'unknown'),
+      id: record.id,
+      family: record.family?.value ?? null,
+      prefixLength: /^.+\/\d{1,3}$/.test(record.address) ? Number(record.address.split('/')[1]) : null,
+      status: record.status?.value ? redact(record.status.value) : null,
     };
   }
 
-  /**
-   * Get device by name
-   */
-  async getDeviceByName(name: string): Promise<NetBoxDevice | null> {
-    const response = await this.client.get<NetBoxListResponse<NetBoxDevice>>('/dcim/devices/', {
-      params: {
-        name,
-      },
-    });
-    return response.data.results[0] || null;
+  private facilities(sites: NetBoxSite[]) {
+    return new Map(sites.map(site => [site.id, (site.facility || site.slug || '').toUpperCase()]));
   }
 
-  /**
-   * Get devices for a specific site
-   */
-  async getDevicesBySite(siteId: number): Promise<NetBoxDevice[]> {
-    return this.getDevices({ site_id: siteId });
-  }
-
-  /**
-   * Get devices by facility ID
-   */
-  async getDevicesByFacilityId(facilityId: string): Promise<NetBoxDevice[]> {
-    const site = await this.getSiteByFacilityId(facilityId);
-    if (!site) {
-      return [];
-    }
-    return this.getDevicesBySite(site.id);
-  }
-
-  /**
-   * Transform NetBox sites to SiteNode format for UI
-   */
   async getSiteNodes(): Promise<SiteNode[]> {
-    const sites = await this.getSites();
-    const devices = await this.getDevices();
-
-    // Workaround: NetBox nested device responses omit site.facility, so we build
-    // a siteId -> facilityId lookup from the full site objects fetched above.
-    const siteIdToFacility = new Map<number, string>();
-    for (const site of sites) {
-      if (site.facility) {
-        siteIdToFacility.set(site.id, site.facility.toUpperCase());
-      }
+    const [sites, devices] = await Promise.all([this.getSites(), this.getDevices()]);
+    const counts = new Map<number, number>();
+    for (const device of devices) {
+      if (device.site) counts.set(device.site.id, (counts.get(device.site.id) ?? 0) + 1);
     }
-
-    // Count devices per site using the siteId lookup
-    const deviceCounts = devices.reduce((acc, device) => {
-      const facilityId = siteIdToFacility.get(device.site.id) || '';
-      if (facilityId) {
-        acc[facilityId] = (acc[facilityId] || 0) + 1;
-      }
-      return acc;
-    }, {} as Record<string, number>);
-
-    return sites
-      .filter(site => site.facility) // Only include sites with facility IDs
-      .map(site => {
-        const facilityId = site.facility.toUpperCase();
-        return {
-          facilityId,
-          name: site.name,
-          deviceCount: deviceCounts[facilityId] || 0,
-          status: 'unknown' as const, // Will be enriched with SolarWinds data
-        };
-      });
+    return sites.filter(site => site.facility).map(site => ({
+      facilityId: redact(site.facility.toUpperCase()), name: redact(site.name), deviceCount: counts.get(site.id) ?? 0, status: 'unknown',
+    }));
   }
 
-  /**
-   * Transform NetBox devices to DeviceNode format for UI
-   */
   async getDeviceNodes(): Promise<DeviceNode[]> {
     const [sites, devices] = await Promise.all([this.getSites(), this.getDevices()]);
-
-    // Same workaround as getSiteNodes — nested device.site lacks the facility field
-    const siteIdToFacility = new Map<number, string>();
-    for (const site of sites) {
-      if (site.facility) {
-        siteIdToFacility.set(site.id, site.facility.toUpperCase());
-      }
-    }
-
-    return devices.map(device => {
-      const facilityId = siteIdToFacility.get(device.site.id) || device.site.slug?.toUpperCase() || '';
-
-      return {
-        id: device.id,
-        name: device.name,
-        ip: device.primary_ip4?.address?.split('/')[0] || device.primary_ip?.address?.split('/')[0] || '',
-        deviceType: device.device_type?.model || 'Unknown',
-        role: device.role?.name || 'Unknown',
-        facilityId,
-        siteName: device.site.name,
-        status: this.mapNetBoxStatus(device.status.value),
-      };
-    });
+    const facilities = this.facilities(sites);
+    return devices.map(device => this.toDeviceNode(device, facilities.get(device.site?.id)));
   }
 
-  /**
-   * Map NetBox status to our status type
-   */
-  private mapNetBoxStatus(status: string): DeviceNode['status'] {
-    switch (status) {
-      case 'active':
-        return 'healthy'; // Will be refined with SolarWinds health data
-      case 'offline':
-      case 'decommissioning':
-        return 'offline';
-      case 'failed':
-        return 'critical';
-      case 'planned':
-      case 'staged':
-        return 'unknown';
-      default:
-        return 'unknown';
-    }
-  }
-
-  /**
-   * Test NetBox connectivity
-   */
-  async testConnection(): Promise<boolean> {
-    try {
-      await this.client.get('/dcim/sites/', { params: { limit: 1 } });
-      return true;
-    } catch {
-      return false;
-    }
+  private toDeviceNode(device: NetBoxDevice, facility?: string): DeviceNode {
+    const status = device.status?.value;
+    return {
+      id: device.id, name: redact(device.name || 'Unnamed device'), ip: managementAddress(device),
+      deviceType: redact(device.device_type?.model || 'Unknown'), role: redact(device.role?.name || 'Unknown'),
+      facilityId: redact(facility || (device.site?.facility ?? device.site?.slug ?? '').toUpperCase()),
+      siteName: redact(device.site?.name || 'Unknown'),
+      status: status === 'offline' || status === 'decommissioning' ? 'offline' : status === 'failed' ? 'critical' : 'unknown',
+    };
   }
 }
 
-// Export singleton instance
 export const netboxService = new NetBoxService();

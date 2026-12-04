@@ -1,209 +1,158 @@
-/**
- * Authentication middleware and session management.
- *
- * Auth flow:
- *  1. POST /api/auth/login — tries Gitea auth first, falls back to local admin user
- *  2. On success, generates a random 32-byte hex token and stores it in an in-memory Map
- *  3. Tokens expire after 8 hours but are extended on each authenticated request
- *  4. requireAuth middleware validates the token on every protected route
- *
- * Sessions are stored in-memory (lost on server restart). For production,
- * swap the Map for Redis or a database-backed store.
- */
-import { Request, Response, NextFunction } from 'express';
-import crypto from 'crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Request, RequestHandler, Response } from 'express';
 import { config } from '../config/env';
+import { ApiError, route } from '../lib/api';
 
-// In-memory session store — maps token → { username, expiresAt }
-// Sessions survive for 8 hours and auto-extend on activity
-const sessions = new Map<string, { username: string; expiresAt: Date }>();
+export type Role = 'viewer' | 'operator' | 'admin';
+type Session = { username: string; role: Role; expiresAt: number };
+const sessions = new Map<string, Session>();
+const attempts = new Map<string, { count: number; expiresAt: number }>();
+const cookieName = 'nacc_session';
+const lifetime = 8 * 60 * 60 * 1000;
+const attemptWindow = 60_000;
+const capacity = 5000;
+const roles: Role[] = ['viewer', 'operator', 'admin'];
 
-// Local admin user — password set via ADMIN_PASSWORD in .env
-const localUsers: Record<string, string> = {
-  admin: config.adminPassword,
+const digest = (value: string) => createHash('sha256').update(value).digest();
+
+export function sessionToken(cookies: string | undefined): string | undefined {
+  const token = cookies?.split(';').map(cookie => cookie.trim()).find(cookie => cookie.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+  return token && /^[a-f0-9]{64}$/.test(token) ? token : undefined;
+}
+
+export function getSession(token: string | undefined) {
+  if (!token) return undefined;
+  const key = digest(token).toString('hex');
+  const session = sessions.get(key);
+  if (session && session.expiresAt > Date.now()) return session;
+  sessions.delete(key);
+  return undefined;
+}
+
+export function isAllowedOrigin(origin: string | undefined) {
+  return origin === undefined || config.corsOrigins.includes(origin);
+}
+
+export const requireWriteOrigin: RequestHandler = (req, _res, next) => {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      (!isAllowedOrigin(req.headers.origin) || req.headers['sec-fetch-site'] === 'cross-site')) {
+    return next(new ApiError(403, 'INVALID_ORIGIN', 'Request origin is not allowed'));
+  }
+  next();
 };
 
-/**
- * Generate a session token
- */
-function generateToken(): string {
-  return crypto.randomBytes(32).toString('hex');
+function cookieOptions(req: Request) {
+  return {
+    httpOnly: true,
+    secure: config.production || process.env.NACC_SECURE_COOKIE === 'true' || Boolean(req.headers.origin?.startsWith('https://')),
+    sameSite: 'strict' as const,
+    path: '/',
+  };
 }
 
-/**
- * Authenticate against Gitea API using Basic Auth
- * Returns the Gitea username on success, null on failure
- */
-async function authenticateWithGitea(username: string, password: string): Promise<string | null> {
-  const giteaUrl = config.gitea.url;
-  if (!giteaUrl) return null;
+function roleFor(username: string): Role | undefined {
+  const name = username.toLowerCase();
+  if (name === 'admin') return undefined; // Reserved for the separately configured local account.
+  if (config.admins.has(name)) return 'admin';
+  if (config.operators.has(name)) return 'operator';
+  if (config.viewers.has(name)) return 'viewer';
+  return undefined;
+}
 
+async function authenticate(username: string, password: string) {
+  if (username.toLowerCase() === 'admin') {
+    if (username === 'admin' && config.adminPassword && timingSafeEqual(digest(password), digest(config.adminPassword))) {
+      return { username, role: 'admin' as const };
+    }
+    return undefined;
+  }
+  if (config.mock || !config.gitea.url || !roleFor(username)) return undefined;
   try {
-    const basicAuth = Buffer.from(`${username}:${password}`).toString('base64');
-    const response = await fetch(`${giteaUrl}/api/v1/user`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Basic ${basicAuth}`,
-        'Accept': 'application/json',
-      },
+    const response = await fetch(`${config.gitea.url}/api/v1/user`, {
+      headers: { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(4000),
     });
-
-    if (response.ok) {
-      const user = await response.json() as { login: string; full_name?: string };
-      console.log(`Gitea auth successful for user: ${user.login}`);
-      return user.login;
-    }
-
-    return null;
-  } catch (err) {
-    console.warn('Gitea authentication failed (service unreachable):', (err as Error).message);
-    return null;
+    if (!response.ok) return undefined;
+    const user = await response.json() as { login?: unknown };
+    if (typeof user.login !== 'string' || user.login.toLowerCase() !== username.toLowerCase()) return undefined;
+    const role = roleFor(user.login);
+    if (role) return { username: user.login, role };
+  } catch {
+    throw new ApiError(502, 'AUTH_PROVIDER_UNAVAILABLE', 'Authentication provider unavailable');
   }
 }
 
-/**
- * Login handler - tries Gitea first, falls back to local users
- */
-export async function login(req: Request, res: Response) {
-  const { username, password } = req.body;
-
-  if (!username || !password) {
-    res.status(400).json({ success: false, error: 'Username and password required' });
-    return;
+function throttle(key: string, limit: number) {
+  const now = Date.now();
+  for (const [id, entry] of attempts) {
+    if (entry.expiresAt <= now) attempts.delete(id);
   }
-
-  // Try Gitea authentication first
-  const giteaUser = await authenticateWithGitea(username, password);
-
-  if (giteaUser) {
-    const token = generateToken();
-    const expiresAt = new Date(Date.now() + 8 * 60 * 60 * 1000); // 8 hours
-
-    sessions.set(token, { username: giteaUser, expiresAt });
-
-    res.json({
-      success: true,
-      data: {
-        token,
-        username: giteaUser,
-        expiresAt: expiresAt.toISOString(),
-      },
-    });
-    return;
+  const entry = attempts.get(key);
+  if ((!entry && attempts.size >= capacity) || (entry && entry.count >= limit)) {
+    throw new ApiError(429, 'LOGIN_RATE_LIMITED', 'Too many login attempts. Try again shortly');
   }
-
-  // Fall back to local user check
-  if (localUsers[username] && localUsers[username] === password) {
-    const token = generateToken();
-    const expiresAt = new Date(Date.now() + 8 * 60 * 60 * 1000); // 8 hours
-
-    sessions.set(token, { username, expiresAt });
-
-    res.json({
-      success: true,
-      data: {
-        token,
-        username,
-        expiresAt: expiresAt.toISOString(),
-      },
-    });
-    return;
-  }
-
-  res.status(401).json({ success: false, error: 'Invalid credentials' });
+  attempts.set(key, { count: (entry?.count ?? 0) + 1, expiresAt: entry?.expiresAt ?? now + attemptWindow });
 }
 
-/**
- * Logout handler
- */
-export async function logout(req: Request, res: Response) {
-  const token = extractToken(req);
-  if (token) {
-    sessions.delete(token);
+function issueSession(req: Request, res: Response, user: Pick<Session, 'username' | 'role'>) {
+  const now = Date.now();
+  for (const [key, session] of sessions) {
+    if (session.expiresAt <= now) sessions.delete(key);
   }
+  if (sessions.size >= capacity) throw new ApiError(503, 'SESSION_LIMIT', 'Session capacity reached');
+  const oldToken = sessionToken(req.headers.cookie);
+  if (oldToken) sessions.delete(digest(oldToken).toString('hex'));
+  const token = randomBytes(32).toString('hex');
+  const expiresAt = now + lifetime;
+  sessions.set(digest(token).toString('hex'), { ...user, expiresAt });
+  res.cookie(cookieName, token, { ...cookieOptions(req), maxAge: lifetime });
+  res.json({ success: true, data: { ...user, expiresAt: new Date(expiresAt).toISOString() } });
+}
+
+export const login = route(async (req, res) => {
+  const { username, password } = req.body ?? {};
+  if (typeof username !== 'string' || !/^[a-z\d_.-]{1,80}$/i.test(username) ||
+      typeof password !== 'string' || !password || password.length > 1024) {
+    throw new ApiError(400, 'INVALID_CREDENTIALS_FORMAT', 'Valid username and password are required');
+  }
+  throttle(`ip:${req.ip}`, 30);
+  throttle(`user:${username.toLowerCase()}`, 8);
+  const user = await authenticate(username, password);
+  if (!user) throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+  attempts.delete(`user:${username.toLowerCase()}`);
+  issueSession(req, res, user);
+});
+
+export const mockLogin = route(async (req, res) => {
+  if (!config.mockGuest) throw new ApiError(404, 'NOT_FOUND', 'Endpoint not found');
+  throttle(`ip:${req.ip}`, 30);
+  issueSession(req, res, { username: 'demo', role: 'viewer' });
+});
+
+export const logout: RequestHandler = (req, res) => {
+  const token = sessionToken(req.headers.cookie);
+  if (token) sessions.delete(digest(token).toString('hex'));
+  res.clearCookie(cookieName, cookieOptions(req));
   res.json({ success: true });
-}
+};
 
-/**
- * Get current user
- */
-export async function getCurrentUser(req: Request, res: Response) {
-  const token = extractToken(req);
-  if (!token) {
-    res.status(401).json({ success: false, error: 'Not authenticated' });
-    return;
-  }
-
-  const session = sessions.get(token);
-  if (!session || session.expiresAt < new Date()) {
-    sessions.delete(token!);
-    res.status(401).json({ success: false, error: 'Session expired' });
-    return;
-  }
-
-  res.json({
-    success: true,
-    data: {
-      username: session.username,
-      expiresAt: session.expiresAt.toISOString(),
-    },
-  });
-}
-
-/**
- * Extract token from request
- */
-function extractToken(req: Request): string | null {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.substring(7);
-  }
-  return null;
-}
-
-/**
- * Authentication middleware
- */
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const token = extractToken(req);
-
-  if (!token) {
-    res.status(401).json({ success: false, error: 'Authentication required' });
-    return;
-  }
-
-  const session = sessions.get(token);
-  if (!session) {
-    res.status(401).json({ success: false, error: 'Invalid session' });
-    return;
-  }
-
-  if (session.expiresAt < new Date()) {
-    sessions.delete(token);
-    res.status(401).json({ success: false, error: 'Session expired' });
-    return;
-  }
-
-  // Extend session on activity
-  session.expiresAt = new Date(Date.now() + 8 * 60 * 60 * 1000);
-
-  // Attach user to request
-  (req as any).user = { username: session.username };
+export const requireAuth: RequestHandler = (req, res, next) => {
+  const session = getSession(sessionToken(req.headers.cookie));
+  if (!session) return next(new ApiError(401, 'AUTH_REQUIRED', 'Authentication required'));
+  res.locals.user = session;
   next();
-}
+};
 
-/**
- * Optional auth - doesn't fail if not authenticated
- */
-export function optionalAuth(req: Request, res: Response, next: NextFunction) {
-  const token = extractToken(req);
+export const getCurrentUser: RequestHandler = (_req, res) => {
+  const { username, role, expiresAt } = res.locals.user as Session;
+  res.json({ success: true, data: { username, role, expiresAt: new Date(expiresAt).toISOString() } });
+};
 
-  if (token) {
-    const session = sessions.get(token);
-    if (session && session.expiresAt > new Date()) {
-      (req as any).user = { username: session.username };
-    }
-  }
-
-  next();
+export function requireRole(role: Role): RequestHandler {
+  return (_req, res, next) => {
+    const user = res.locals.user as Session;
+    if (roles.indexOf(user.role) < roles.indexOf(role)) return next(new ApiError(403, 'FORBIDDEN', 'Insufficient permissions'));
+    next();
+  };
 }

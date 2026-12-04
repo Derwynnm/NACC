@@ -13,9 +13,17 @@
     "frontend:dev": "npm run dev --workspace=frontend",
     "backend:build": "npm run build --workspace=backend",
     "frontend:build": "npm run build --workspace=frontend",
-    "build": "npm run backend:build && npm run frontend:build"
+    "build": "npm run backend:build && npm run frontend:build",
+    "test": "node --import tsx --test backend/test/*.test.ts && python3 -B -m unittest discover -s scripts/python/tests",
+    "dev:mock": "NACC_MODE=mock NACC_MOCK_GUEST=true npm run dev"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

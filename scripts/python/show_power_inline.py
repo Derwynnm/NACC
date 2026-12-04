@@ -5,7 +5,8 @@ import os
 import sys
 
 env_path = Path(__file__).resolve().parents[2] / ".env"
-load_dotenv(env_path)
+if os.getenv('NACC_MANAGED_CHILD') != 'true':
+    load_dotenv(env_path)
 
 username = os.getenv('NETWORK_USERNAME')
 password = os.getenv('NETWORK_PASSWORD')

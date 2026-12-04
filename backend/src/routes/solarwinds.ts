@@ -1,324 +1,132 @@
-/**
- * SolarWinds proxy routes -- queries SWIS REST API for device health,
- * events, alerts, and syslog messages.
- */
-import { Router, Request, Response } from 'express';
-import { solarwindsService } from '../services/solarwinds.service';
-import { netboxService } from '../services/netbox.service';
-import type { SWDeviceHealth } from '../types';
+import { isIP } from 'node:net';
+import { Router, type Request } from 'express';
+import { ApiError, positiveId, providerDisabled, route } from '../lib/api';
+import { redact } from '../lib/redact';
+import { requireRole } from '../middleware/auth';
+import { solarwindsService as service } from '../services/solarwinds.service';
+import { canonicalAddress, managementAddress, netboxService } from '../services/netbox.service';
 
 const router = Router();
 
-/**
- * GET /api/solarwinds/health/bulk
- * Get health for all SolarWinds nodes in one query
- */
-router.get('/health/bulk', async (_req: Request, res: Response) => {
-  try {
-    const healthData = await solarwindsService.getBulkHealth();
-    res.json({ success: true, data: healthData });
-  } catch (error) {
-    console.error('Failed to get bulk health:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch bulk health from SolarWinds',
-    });
+function filters(req: Request, defaultLimit = 50) {
+  const { startTime, endTime, limit } = req.query;
+  function date(value: unknown) {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) ||
+        !Number.isFinite(Date.parse(value))) throw new ApiError(400, 'INVALID_TIME', 'Use a UTC ISO timestamp');
+    return new Date(value).toISOString();
   }
-});
+  const start = date(startTime);
+  const end = date(endTime);
+  const max = limit === undefined ? defaultLimit : positiveId(limit);
+  if ((start && end && start > end) || max > 200) throw new ApiError(400, 'INVALID_FILTER', 'Invalid time range or limit');
+  return [start, end, max] as const;
+}
 
-/**
- * GET /api/solarwinds/events/recent
- * Get recent events filtered to NetBox inventory devices only
- */
-router.get('/events/recent', async (req: Request, res: Response) => {
-  try {
-    const { limit, startTime } = req.query;
-    const maxLimit = limit ? parseInt(limit as string, 10) : 50;
+const ready = () => {
+  if (!service.enabled) throw providerDisabled('SolarWinds');
+};
 
-    // Fetch inventory IPs first, then query SolarWinds filtered to those IPs
-    const devices = await netboxService.getDeviceNodes().catch(() => []);
-    const inventoryIps = devices.map(d => d.ip).filter(Boolean);
-
-    const events = await solarwindsService.getRecentEvents(
-      maxLimit,
-      startTime as string | undefined,
-      inventoryIps.length > 0 ? inventoryIps : undefined,
-    );
-
-    // Strip internal ipAddress field
-    const cleaned = events.map(({ ipAddress, ...rest }) => rest);
-    res.json({ success: true, data: cleaned });
-  } catch (error) {
-    console.error('Failed to get recent events:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch recent events from SolarWinds',
-    });
+async function addressFor(value: string) {
+  let address: string | undefined;
+  if (isIP(value)) {
+    address = (await netboxService.getDeviceNodes()).find(device => device.ip === canonicalAddress(value))?.ip;
+  } else {
+    const device = await netboxService.getDeviceById(positiveId(value));
+    if (device) address = managementAddress(device);
   }
-});
+  if (!address) throw new ApiError(404, 'DEVICE_NOT_FOUND', 'Device has no matching NetBox management record');
+  return address;
+}
 
-/**
- * GET /api/solarwinds/sites/:facilityId/events
- * Get aggregated events for all devices at a site
- */
-router.get('/sites/:facilityId/events', async (req: Request, res: Response) => {
-  try {
-    const { facilityId } = req.params;
-    const { startTime, endTime, limit } = req.query;
+function clean<T extends object>(row: T): T {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) =>
+    [key, typeof value === 'string' ? redact(value) : value],
+  )) as T;
+}
 
-    const devices = await netboxService.getDeviceNodes();
-    const siteDevices = devices.filter(
-      d => d.facilityId === facilityId.toUpperCase()
-    );
-    const ips = siteDevices.map(d => d.ip).filter(ip => ip && ip !== '');
+router.get('/health/bulk', route(async (_req, res) => {
+  ready();
+  const [devices, health] = await Promise.all([netboxService.getDeviceNodes(), service.getBulkHealth()]);
+  const byAddress = new Map(health.map(row => [canonicalAddress(row.ipAddress), row]));
+  res.json({ success: true, data: devices.flatMap(device => {
+    const row = device.ip ? byAddress.get(device.ip) : undefined;
+    if (!row) return [];
+    const { ipAddress, ...metrics } = row;
+    return [{ deviceId: device.id, ...clean(metrics) }];
+  }) });
+}));
 
-    if (ips.length === 0) {
-      res.json({ success: true, data: [] });
-      return;
+for (const kind of ['events', 'syslogs'] as const) {
+  router.get(`/${kind}/recent`, route(async (req, res) => {
+    ready();
+    const [start, , limit] = filters(req);
+    const inventory = (await netboxService.getDeviceNodes()).map(device => device.ip).filter(Boolean);
+    const results = [];
+    const deadline = AbortSignal.timeout(24_000);
+    const read = kind === 'events' ? service.getRecentEvents.bind(service) : service.getRecentSyslogs.bind(service);
+    for (let index = 0; index < inventory.length; index += 100) {
+      results.push(...await read(limit, start, inventory.slice(index, index + 100), deadline));
     }
+    results.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+    res.json({ success: true, data: results.slice(0, limit).map(({ ipAddress, ...row }) => clean(row)) });
+  }));
+}
 
-    const maxLimit = limit ? parseInt(limit as string, 10) : 100;
-
-    // Fetch logs for all device IPs in parallel
-    const allLogs = await Promise.all(
-      ips.map(ip =>
-        solarwindsService.getDeviceLogs(
-          ip,
-          startTime as string | undefined,
-          endTime as string | undefined,
-          maxLimit
-        ).catch(() => [])
-      )
-    );
-
-    // Merge, sort, and limit
-    const merged = allLogs.flat();
-    merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-    res.json({ success: true, data: merged.slice(0, maxLimit) });
-  } catch (error) {
-    console.error('Failed to get site events:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch site events from SolarWinds',
-    });
+router.get('/sites/:facilityId/events', route(async (req, res) => {
+  ready();
+  const [start, end, limit] = filters(req, 100);
+  const inventory = (await netboxService.getDeviceNodes())
+    .filter(device => device.facilityId === req.params.facilityId.toUpperCase() && device.ip);
+  const results = [];
+  const deadline = AbortSignal.timeout(24_000);
+  for (let index = 0; index < inventory.length; index += 4) {
+    results.push(...(await Promise.all(inventory.slice(index, index + 4).map(device =>
+      service.getDeviceLogs(device.ip, start, end, limit, deadline),
+    ))).flat());
   }
-});
+  results.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  res.json({ success: true, data: results.slice(0, limit).map(clean) });
+}));
 
-/**
- * GET /api/solarwinds/devices/:ip/health
- * Get device health by IP address
- */
-router.get('/devices/:ip/health', async (req: Request, res: Response) => {
-  try {
-    const { ip } = req.params;
-    const health = await solarwindsService.getDeviceHealth(ip);
+router.get('/devices/:device/health', route(async (req, res) => {
+  ready();
+  const health = await service.getDeviceHealth(await addressFor(req.params.device));
+  if (!health) throw new ApiError(404, 'DEVICE_NOT_FOUND', 'Device not found in SolarWinds');
+  const { ipAddress, ...safe } = health;
+  res.json({ success: true, data: clean(safe) });
+}));
 
-    if (!health) {
-      res.status(404).json({
-        success: false,
-        error: `Device ${ip} not found in SolarWinds`,
-      });
-      return;
-    }
+const deviceQueries = {
+  events: service.getDeviceEvents.bind(service), alerts: (address: string) => service.getDeviceAlerts(address),
+  'alerts/history': service.getAlertHistory.bind(service), logs: service.getDeviceLogs.bind(service),
+};
+for (const [path, read] of Object.entries(deviceQueries)) {
+  router.get(`/devices/:device/${path}`, route(async (req, res) => {
+    ready();
+    const args = filters(req);
+    const rows = await read(await addressFor(req.params.device), ...args);
+    res.json({ success: true, data: (rows as object[]).map(clean) });
+  }));
+}
 
-    res.json({ success: true, data: health });
-  } catch (error) {
-    console.error('Failed to get device health:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch device health from SolarWinds',
-    });
-  }
-});
+router.get('/devices/:device/syslogs', route(async (req, res) => {
+  ready();
+  const args = filters(req);
+  const rows = await service.getDeviceSyslogs(await addressFor(req.params.device), ...args);
+  const data = rows.map(row => clean({
+    id: `syslog-${row.SyslogID}`, type: 'syslog', timestamp: row.DateTime, message: row.Message || 'Syslog message',
+    severity: typeof row.Severity === 'number' ? (row.Severity <= 3 ? 'critical' : row.Severity <= 5 ? 'warning' : 'info')
+      : /^(emergency|alert|critical|error)$/i.test(row.Severity) ? 'critical' : /^(warning|notice)$/i.test(row.Severity) ? 'warning' : 'info',
+    source: row.Hostname || 'Syslog',
+  }));
+  res.json({ success: true, data });
+}));
 
-/**
- * GET /api/solarwinds/devices/:ip/events
- * Get events for a device with optional time filtering
- */
-router.get('/devices/:ip/events', async (req: Request, res: Response) => {
-  try {
-    const { ip } = req.params;
-    const { startTime, endTime, limit } = req.query;
-
-    const events = await solarwindsService.getDeviceEvents(
-      ip,
-      startTime as string | undefined,
-      endTime as string | undefined,
-      limit ? parseInt(limit as string, 10) : 50
-    );
-
-    res.json({ success: true, data: events });
-  } catch (error) {
-    console.error('Failed to get device events:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch device events from SolarWinds',
-    });
-  }
-});
-
-/**
- * GET /api/solarwinds/devices/:ip/alerts
- * Get active alerts for a device
- */
-router.get('/devices/:ip/alerts', async (req: Request, res: Response) => {
-  try {
-    const { ip } = req.params;
-    const alerts = await solarwindsService.getDeviceAlerts(ip);
-
-    res.json({ success: true, data: alerts });
-  } catch (error) {
-    console.error('Failed to get device alerts:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch device alerts from SolarWinds',
-    });
-  }
-});
-
-/**
- * GET /api/solarwinds/devices/:ip/alerts/history
- * Get alert history for a device with optional time filtering
- */
-router.get('/devices/:ip/alerts/history', async (req: Request, res: Response) => {
-  try {
-    const { ip } = req.params;
-    const { startTime, endTime, limit } = req.query;
-
-    const history = await solarwindsService.getAlertHistory(
-      ip,
-      startTime as string | undefined,
-      endTime as string | undefined,
-      limit ? parseInt(limit as string, 10) : 50
-    );
-
-    res.json({ success: true, data: history });
-  } catch (error) {
-    console.error('Failed to get alert history:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch alert history from SolarWinds',
-    });
-  }
-});
-
-/**
- * GET /api/solarwinds/syslog/discover
- * Discover available syslog entities in SolarWinds catalog (debug endpoint)
- */
-router.get('/syslog/discover', async (_req: Request, res: Response) => {
-  try {
-    const entity = await solarwindsService.discoverSyslogEntity();
-    res.json({ success: true, data: { syslogEntity: entity || null, available: !!entity } });
-  } catch (error) {
-    console.error('Syslog discovery failed:', error);
-    res.status(500).json({ success: false, error: 'Syslog discovery failed' });
-  }
-});
-
-/**
- * GET /api/solarwinds/syslogs/recent
- * Get recent syslog messages (Warning+) across all inventory devices
- */
-router.get('/syslogs/recent', async (req: Request, res: Response) => {
-  try {
-    const { limit, startTime } = req.query;
-    const maxLimit = limit ? parseInt(limit as string, 10) : 50;
-
-    // Fetch inventory IPs to filter to managed devices only
-    const devices = await netboxService.getDeviceNodes().catch(() => []);
-    const inventoryIps = devices.map(d => d.ip).filter(Boolean);
-
-    const syslogs = await solarwindsService.getRecentSyslogs(
-      maxLimit,
-      startTime as string | undefined,
-      inventoryIps.length > 0 ? inventoryIps : undefined,
-    );
-
-    // Strip internal ipAddress field
-    const cleaned = syslogs.map(({ ipAddress, ...rest }) => rest);
-    res.json({ success: true, data: cleaned });
-  } catch (error) {
-    console.error('Failed to get recent syslogs:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch recent syslogs from SolarWinds',
-    });
-  }
-});
-
-/**
- * GET /api/solarwinds/devices/:ip/syslogs
- * Get syslog messages for a device with optional time filtering
- */
-router.get('/devices/:ip/syslogs', async (req: Request, res: Response) => {
-  try {
-    const { ip } = req.params;
-    const { startTime, endTime, limit } = req.query;
-
-    const syslogs = await solarwindsService.getDeviceSyslogs(
-      ip,
-      startTime as string | undefined,
-      endTime as string | undefined,
-      limit ? parseInt(limit as string, 10) : 50
-    );
-
-    // Map to SWLogEntry format for consistent frontend consumption
-    const mapSeverity = (sev: string | number): 'critical' | 'warning' | 'info' => {
-      if (typeof sev === 'string') {
-        const s = sev.toLowerCase();
-        if (['emergency', 'alert', 'critical', 'error'].includes(s)) return 'critical';
-        if (['warning', 'notice'].includes(s)) return 'warning';
-        return 'info';
-      }
-      if (sev <= 3) return 'critical';
-      if (sev <= 5) return 'warning';
-      return 'info';
-    };
-    const entries = syslogs.map(s => ({
-      id: `syslog-${s.SyslogID}`,
-      type: 'syslog' as const,
-      timestamp: s.DateTime,
-      message: s.Message || `Syslog from ${s.Hostname}`,
-      severity: mapSeverity(s.Severity),
-      source: s.Hostname || 'Syslog',
-    }));
-
-    res.json({ success: true, data: entries });
-  } catch (error) {
-    console.error('Failed to get device syslogs:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch device syslogs from SolarWinds',
-    });
-  }
-});
-
-/**
- * GET /api/solarwinds/devices/:ip/logs
- * Get unified logs (events + alerts + alert history) for a device
- */
-router.get('/devices/:ip/logs', async (req: Request, res: Response) => {
-  try {
-    const { ip } = req.params;
-    const { startTime, endTime, limit } = req.query;
-
-    const logs = await solarwindsService.getDeviceLogs(
-      ip,
-      startTime as string | undefined,
-      endTime as string | undefined,
-      limit ? parseInt(limit as string, 10) : 50
-    );
-
-    res.json({ success: true, data: logs });
-  } catch (error) {
-    console.error('Failed to get device logs:', error);
-    res.status(500).json({
-      success: false,
-      error: 'Failed to fetch device logs from SolarWinds',
-    });
-  }
-});
+router.get('/syslog/discover', requireRole('admin'), route(async (_req, res) => {
+  ready();
+  const entity = await service.discoverSyslogEntity();
+  res.json({ success: true, data: { syslogEntity: entity || null, available: Boolean(entity) } });
+}));
 
 export default router;

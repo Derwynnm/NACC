@@ -1,342 +1,172 @@
-import { useState, useMemo } from 'react';
-import { Activity, Server, Building2, Wifi, Clock, RefreshCw, FileText } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
-import { useDashboard, useSites, useSWRecentEvents, useSWSiteEvents, useSWRecentSyslogs } from '../../api/client';
-import LogEntryRow from '../analytics/LogEntryRow';
+import { useState, type ReactNode } from 'react';
+import { Activity, Building2, ChevronLeft, ChevronRight, RefreshCw, Server, AlertTriangle } from 'lucide-react';
+import { useDashboard } from '../../api/client';
+import { useAuthStore } from '../../store/authStore';
+import type { AssuranceIssue, CatalystHealth, CatalystMetric } from '../../types';
+import StatusIndicator from '../navigation/StatusIndicator';
 import JobHistory from './JobHistory';
+import SolarWindsActivity from './SolarWindsActivity';
 
-const TIME_RANGES = [
-  { label: '1 Hour', value: '1h', ms: 60 * 60 * 1000 },
-  { label: '6 Hours', value: '6h', ms: 6 * 60 * 60 * 1000 },
-  { label: '24 Hours', value: '24h', ms: 24 * 60 * 60 * 1000 },
-  { label: '3 Days', value: '3d', ms: 3 * 24 * 60 * 60 * 1000 },
-  { label: '7 Days', value: '7d', ms: 7 * 24 * 60 * 60 * 1000 },
-];
+const card = 'rounded-xl border border-slate-200 bg-white shadow-sm';
+const time = (value: string | null) => value ? new Date(value).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '—';
+const percent = (value: number | null) => value === null ? '—' : `${value}%`;
 
 export default function DashboardOverview() {
-  const queryClient = useQueryClient();
-  const { data: dashboard, isLoading, error } = useDashboard();
-  const { data: sites } = useSites();
-  const [selectedSiteFilter, setSelectedSiteFilter] = useState<string | null>(null);
-  const [timeRange, setTimeRange] = useState('24h');
+  const { data, isLoading, isError, isFetching, refetch } = useDashboard();
+  const role = useAuthStore(state => state.user?.role);
 
-  const startTime = useMemo(() => {
-    const range = TIME_RANGES.find(r => r.value === timeRange);
-    if (!range) return undefined;
-    return new Date(Date.now() - range.ms).toISOString();
-  }, [timeRange]);
-
-  // Always call both hooks (React rules), enable based on filter
-  const { data: globalEvents, isLoading: globalLoading } = useSWRecentEvents(50, startTime);
-  const { data: siteEvents, isLoading: siteLoading } = useSWSiteEvents(
-    selectedSiteFilter,
-    startTime,
-    100
-  );
-
-  const { data: recentSyslogs, isLoading: syslogsLoading } = useSWRecentSyslogs(50, startTime);
-
-  const recentEvents = selectedSiteFilter ? siteEvents : globalEvents;
-  const eventsLoading = selectedSiteFilter ? siteLoading : globalLoading;
-
-  if (isLoading) {
-    return (
-      <div className="p-6">
-        <div className="animate-pulse space-y-6">
-          <div className="h-8 bg-slate-200 rounded w-48" />
-          <div className="grid grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-24 bg-slate-200 rounded" />
-            ))}
-          </div>
-        </div>
-      </div>
-    );
+  if (isLoading) return <p className="p-6 text-sm text-slate-500">Loading network overview…</p>;
+  if (isError || !data) {
+    return <div className="p-6"><p role="alert" className="text-red-700">Network overview unavailable</p>
+      <button className="mt-2 text-sm font-semibold text-teal-700 underline" onClick={() => refetch()}>Try again</button></div>;
   }
 
-  if (error) {
-    return (
-      <div className="p-6">
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-          <p className="text-red-700">Failed to load dashboard data</p>
-        </div>
-      </div>
-    );
-  }
-
-  const swConnected = dashboard?.solarwinds?.connected ?? false;
-
+  const { catalyst, devices, sites, solarwinds, inventoryAvailable } = data;
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800">Network Overview</h2>
-        <p className="text-slate-500 mt-1">
-          Organization-Wide Network Infrastructure Status
-        </p>
+    <div className="mx-auto max-w-screen-2xl space-y-5 px-4 py-6 md:px-7 lg:py-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">Network overview</h2>
+          {data.mode === 'mock' && <p className="mt-1 text-xs font-medium text-teal-700">Mock data</p>}
+        </div>
+        <button onClick={() => refetch()} disabled={isFetching}
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60">
+          <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} /> Refresh
+        </button>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Sites */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-100 rounded-lg">
-              <Building2 className="w-5 h-5 text-blue-600" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {dashboard?.sites.total || 0}
-              </p>
-              <p className="text-sm text-slate-500">Sites</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Total Devices */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-green-100 rounded-lg">
-              <Server className="w-5 h-5 text-green-600" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {dashboard?.devices.total || 0}
-              </p>
-              <p className="text-sm text-slate-500">Devices</p>
-            </div>
-          </div>
-        </div>
-
-        {/* SolarWinds Status */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className={`p-2 rounded-lg ${swConnected ? 'bg-green-100' : 'bg-red-100'}`}>
-              <Wifi className={`w-5 h-5 ${swConnected ? 'text-green-600' : 'text-red-600'}`} />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {swConnected ? 'Online' : 'Offline'}
-              </p>
-              <p className="text-sm text-slate-500">SolarWinds</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Devices Down/Critical */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-red-100 rounded-lg">
-              <Activity className="w-5 h-5 text-red-600" />
-            </div>
-            <div>
-              <p className="text-2xl font-bold text-slate-800">
-                {(dashboard?.devices.byStatus.critical || 0) + (dashboard?.devices.byStatus.offline || 0)}
-              </p>
-              <p className="text-sm text-slate-500">Critical/Offline</p>
-            </div>
-          </div>
+      <div className="grid gap-4 xl:grid-cols-3">
+        <section className="overflow-hidden rounded-xl bg-slate-900 p-5 text-white min-w-0 xl:col-span-2">
+          <HealthOverview health={catalyst.health} enabled={catalyst.enabled} />
+        </section>
+        <div className={`${card} divide-y divide-slate-100 px-4`}>
+          <SummaryRow label="NetBox sites" value={inventoryAvailable ? sites.total : null} icon={<Building2 size={17} />} />
+          <SummaryRow label="NetBox switches" value={inventoryAvailable ? devices.total : null} icon={<Server size={17} />} />
+          <SummaryRow label="Critical or offline" value={inventoryAvailable ? devices.byStatus.critical + devices.byStatus.offline : null}
+            icon={<AlertTriangle size={17} />} />
         </div>
       </div>
+      {!inventoryAvailable && <p role="status" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900">NetBox inventory unavailable</p>}
 
-      {/* Device Status Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Device Status */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <h3 className="font-semibold text-slate-800 mb-4">Device Status</h3>
-          <div className="space-y-3">
-            <StatusBar
-              label="Healthy"
-              count={dashboard?.devices.byStatus.healthy || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-green-500"
-            />
-            <StatusBar
-              label="Warning"
-              count={dashboard?.devices.byStatus.warning || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-yellow-500"
-            />
-            <StatusBar
-              label="Critical"
-              count={dashboard?.devices.byStatus.critical || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-red-500"
-            />
-            <StatusBar
-              label="Unknown"
-              count={dashboard?.devices.byStatus.unknown || 0}
-              total={dashboard?.devices.total || 1}
-              color="bg-gray-400"
-            />
-          </div>
-        </div>
-
-        {/* Monitoring Info */}
-        <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-          <h3 className="font-semibold text-slate-800 mb-4">Monitoring</h3>
-          <div className="space-y-3">
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">SolarWinds</span>
-              <span className={`text-sm font-medium ${swConnected ? 'text-green-600' : 'text-red-600'}`}>
-                {swConnected ? 'Connected' : 'Disconnected'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">Total Devices</span>
-              <span className="text-sm font-medium text-slate-700">{dashboard?.devices.total || 0}</span>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">Healthy</span>
-              <span className="text-sm font-medium text-green-600">{dashboard?.devices.byStatus.healthy || 0}</span>
-            </div>
-            <div className="flex items-center justify-between p-2 bg-slate-50 rounded">
-              <span className="text-sm text-slate-600">Critical/Offline</span>
-              <span className="text-sm font-medium text-red-600">{(dashboard?.devices.byStatus.critical || 0) + (dashboard?.devices.byStatus.offline || 0)}</span>
-            </div>
-          </div>
-        </div>
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <DeviceMetrics metrics={catalyst.metrics} enabled={catalyst.enabled} />
+        <Issues issues={catalyst.issues} devices={catalyst.metrics} enabled={catalyst.enabled} />
       </div>
-
-      {/* Recent Events */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-semibold text-slate-800">Recent Events</h3>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-slate-400" />
-              <select
-                value={timeRange}
-                onChange={(e) => setTimeRange(e.target.value)}
-                className="text-sm border border-slate-300 rounded-md px-2 py-1 bg-white"
-              >
-                {TIME_RANGES.map(r => (
-                  <option key={r.value} value={r.value}>{r.label}</option>
-                ))}
-              </select>
-            </div>
-            <select
-              value={selectedSiteFilter || ''}
-              onChange={(e) => setSelectedSiteFilter(e.target.value || null)}
-              className="text-sm border border-slate-300 rounded-md px-2 py-1 bg-white"
-            >
-              <option value="">All Sites</option>
-              {sites?.map(site => (
-                <option key={site.facilityId} value={site.facilityId}>
-                  {site.facilityId} - {site.name}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => {
-                queryClient.invalidateQueries({ queryKey: ['swRecentEvents'] });
-                queryClient.invalidateQueries({ queryKey: ['swSiteEvents'] });
-              }}
-              className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition-colors"
-              title="Refresh events"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${eventsLoading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-          </div>
-        </div>
-        {eventsLoading ? (
-          <div className="animate-pulse space-y-2">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-16 bg-slate-100 rounded" />
-            ))}
-          </div>
-        ) : recentEvents && recentEvents.length > 0 ? (
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {recentEvents.map(entry => (
-              <LogEntryRow key={entry.id} entry={entry} />
-            ))}
-          </div>
-        ) : (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4 text-center">
-            <p className="text-green-700 text-sm">No recent events</p>
-          </div>
-        )}
-      </div>
-
-      {/* Recent Syslog (Warning/Error/Critical) */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-4">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <FileText className="w-5 h-5 text-purple-600" />
-            <h3 className="font-semibold text-slate-800">Recent Syslog</h3>
-            <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
-              Warning+
-            </span>
-          </div>
-          <button
-            onClick={() => queryClient.invalidateQueries({ queryKey: ['swRecentSyslogs'] })}
-            className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 transition-colors"
-            title="Refresh syslog"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syslogsLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-        {syslogsLoading ? (
-          <div className="animate-pulse space-y-2">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-16 bg-slate-100 rounded" />
-            ))}
-          </div>
-        ) : recentSyslogs && recentSyslogs.length > 0 ? (
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {recentSyslogs.map(entry => (
-              <LogEntryRow key={entry.id} entry={entry} />
-            ))}
-          </div>
-        ) : (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4 text-center">
-            <p className="text-green-700 text-sm">No warning/critical syslog messages</p>
-          </div>
-        )}
-      </div>
-
-      {/* Job History */}
-      <JobHistory />
-
-      {/* Instructions */}
-      <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-        <h3 className="font-semibold text-blue-800 mb-2">Getting Started</h3>
-        <p className="text-blue-700 text-sm">
-          Select a site from the left panel to expand it, then click on a device
-          to view its details, SolarWinds monitoring data, and automation options.
-        </p>
-      </div>
+      {solarwinds.enabled && (solarwinds.connected ? <SolarWindsActivity />
+        : <p role="status" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900">SolarWinds unavailable</p>)}
+      {role !== 'viewer' && <JobHistory />}
     </div>
   );
 }
 
-function StatusBar({
-  label,
-  count,
-  total,
-  color
-}: {
-  label: string;
-  count: number;
-  total: number;
-  color: string;
-}) {
-  const percentage = total > 0 ? (count / total) * 100 : 0;
-
+function HealthOverview({ health, enabled }: { health: CatalystHealth | null; enabled: boolean }) {
   return (
-    <div className="flex items-center gap-3">
-      <span className="text-sm text-slate-600 w-20">{label}</span>
-      <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-        <div
-          className={`h-full ${color} transition-all duration-300`}
-          style={{ width: `${percentage}%` }}
-        />
+    <>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100"><Activity size={17} className="text-teal-300" /> Catalyst Center health</h3>
+        {health?.observedAt && <span className="text-xs text-slate-300">Observed {time(health.observedAt)}</span>}
       </div>
-      <span className="text-sm font-medium text-slate-700 w-8 text-right">
-        {count}
-      </span>
-    </div>
+      {!health ? <p className="text-sm text-slate-300">{enabled ? 'Network health unavailable' : 'Catalyst Center disabled'}</p> : (
+        <div className="grid items-end gap-5 sm:grid-cols-[minmax(7rem,auto)_1fr]">
+          <div>
+            <p className="text-5xl font-semibold tracking-tight tabular-nums">{percent(health.score)}</p>
+            <p className="mt-1 text-xs text-slate-300">Overall network health</p>
+          </div>
+          {health.trend.length >= 2 && <div>
+            <div className="flex h-16 items-end gap-1 border-b border-slate-600" role="img"
+              aria-label={`Health sample trend from ${percent(health.trend[0].score)} to ${percent(health.trend.at(-1)!.score)}`}>
+              {health.trend.map((point, index) => <div key={`${point.observedAt}-${index}`} title={`${time(point.observedAt)} · ${percent(point.score)}`}
+                className={`min-h-px flex-1 rounded-t-sm ${index === health.trend.length - 1 ? 'bg-teal-300' : 'bg-teal-600'}`}
+                style={{ height: percent(point.score) }} />)}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300">Recent samples</p>
+          </div>}
+          <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-700 pt-3 text-xs text-slate-300 sm:col-span-2">
+            <span><strong className="text-white">{health.monitored ?? '—'}</strong> monitored</span>
+            <span><strong className="text-teal-300">{health.healthy ?? '—'}</strong> healthy</span>
+            <span><strong className="text-amber-300">{health.unhealthy ?? '—'}</strong> unhealthy</span>
+          </p>
+        </div>
+      )}
+    </>
   );
+}
+
+function SummaryRow({ label, value, icon }: { label: string; value: number | null; icon: ReactNode }) {
+  return <div className="flex items-center gap-3 py-3.5 text-sm">
+    <span className="rounded-md bg-slate-100 p-2 text-slate-600">{icon}</span>
+    <span className="grow text-slate-700">{label}</span>
+    <span className="text-lg font-semibold tabular-nums text-slate-900">{value ?? '—'}</span>
+  </div>;
+}
+
+const pageSize = 8;
+function Pages({ current, total, noun, onChange }: { current: number; total: number; noun: string; onChange: (page: number) => void }) {
+  if (total <= pageSize) return null;
+  return <div className="flex items-center justify-between border-t border-slate-100 px-4 py-2 text-xs text-slate-600">
+    <span>{current * pageSize + 1}–{Math.min((current + 1) * pageSize, total)} of {total} {noun}</span>
+    <div className="flex gap-2">
+      <button aria-label={`Previous ${noun}`} onClick={() => onChange(current - 1)} disabled={current === 0}
+        className="rounded border border-slate-200 p-1 disabled:opacity-30"><ChevronLeft size={16} /></button>
+      <button aria-label={`Next ${noun}`} onClick={() => onChange(current + 1)} disabled={(current + 1) * pageSize >= total}
+        className="rounded border border-slate-200 p-1 disabled:opacity-30"><ChevronRight size={16} /></button>
+    </div>
+  </div>;
+}
+
+function DeviceMetrics({ metrics, enabled }: { metrics: CatalystMetric[] | null; enabled: boolean }) {
+  const [page, setPage] = useState(0);
+  const current = Math.min(page, Math.max(0, Math.ceil((metrics?.length ?? 0) / pageSize) - 1));
+  return <section className={`${card} min-w-0`}>
+    <div className="border-b border-slate-100 px-4 py-4">
+      <h3 className="font-semibold text-slate-900">Device metrics</h3>
+      <p className="mt-0.5 text-xs text-slate-500">Catalyst Center Assurance</p>
+    </div>
+    {metrics?.length ? <>
+      <div className="overflow-x-auto">
+        <table className="w-full whitespace-nowrap text-left text-sm">
+          <thead className="bg-slate-50 text-xs text-slate-600">
+            <tr>{['Device', 'Status', 'Score / 10', 'CPU', 'Memory'].map(column => <th key={column} scope="col" className="px-3 py-2 font-medium first:pl-4">{column}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {metrics.slice(current * pageSize, (current + 1) * pageSize).map(device => <tr key={device.id}>
+              <th scope="row" className="py-2.5 pl-4 pr-3 font-medium text-slate-900">{device.name}</th>
+              <td className="px-3 py-2.5"><StatusIndicator status={device.status} showLabel /></td>
+              <td className="px-3 py-2.5 tabular-nums">{device.score ?? '—'}</td>
+              <td className="px-3 py-2.5 tabular-nums">{percent(device.cpu)}</td>
+              <td className="px-3 py-2.5 tabular-nums">{percent(device.memory)}</td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+      <Pages current={current} total={metrics.length} noun="devices" onChange={setPage} />
+    </> : <p className="p-4 text-sm text-slate-600">{!enabled ? 'Catalyst Center disabled' : metrics ? 'No device metrics in the latest sample' : 'Device metrics unavailable'}</p>}
+  </section>;
+}
+
+function Issues({ issues, devices, enabled }: { issues: AssuranceIssue[] | null; devices: CatalystMetric[] | null; enabled: boolean }) {
+  const [page, setPage] = useState(0);
+  const current = Math.min(page, Math.max(0, Math.ceil((issues?.length ?? 0) / pageSize) - 1));
+  const names = new Map(devices?.map(device => [device.id, device.name]));
+  return <section className={card}>
+    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 px-4 py-4">
+      <div><h3 className="font-semibold text-slate-900">Assurance issues</h3>
+        <p className="mt-0.5 text-xs text-slate-500">Active in the last 24 hours</p></div>
+      {issues && <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium tabular-nums text-slate-700">{issues.length} active</span>}
+    </div>
+    {issues?.length ? <>
+      <ul className="divide-y divide-slate-100">
+        {issues.slice(current * pageSize, (current + 1) * pageSize).map(issue => <li key={issue.id} className="flex gap-3 px-4 py-3">
+          <span className={`mt-0.5 h-fit rounded px-2 py-1 text-xs font-semibold ${issue.priority === 'P1' ? 'bg-red-50 text-red-700' : issue.priority === 'P2' ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-700'}`}>
+            {issue.priority ?? '—'}
+          </span>
+          <div className="min-w-0">
+            <p className="break-words text-sm font-medium text-slate-900">{issue.title}</p>
+            <p className="mt-1 text-xs text-slate-600">{[issue.site, issue.deviceId && names.get(issue.deviceId), issue.lastSeen && time(issue.lastSeen)].filter(Boolean).join(' · ')}</p>
+          </div>
+        </li>)}
+      </ul>
+      <Pages current={current} total={issues.length} noun="issues" onChange={setPage} />
+    </> : <p className="p-4 text-sm text-slate-600">{!enabled ? 'Catalyst Center disabled' : issues ? 'No active issues in this time range' : 'Assurance issues unavailable'}</p>}
+  </section>;
 }

@@ -12,7 +12,7 @@ import { useSWDeviceHealth, useSWDeviceLogs, useSWDeviceSyslogs } from '../../ap
 import LogEntryRow from './LogEntryRow';
 
 interface EventLogViewerProps {
-  deviceIp: string;
+  deviceId: number;
   deviceName: string;
 }
 
@@ -24,7 +24,7 @@ const TIME_RANGES = [
   { label: '7 Days', value: '7d', ms: 7 * 24 * 60 * 60 * 1000 },
 ];
 
-export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerProps) {
+export default function EventLogViewer({ deviceId, deviceName }: EventLogViewerProps) {
   const [timeRange, setTimeRange] = useState('24h');
 
   const startTime = useMemo(() => {
@@ -33,15 +33,15 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
     return new Date(Date.now() - range.ms).toISOString();
   }, [timeRange]);
 
-  const { data: health, isLoading: healthLoading, error: healthError } = useSWDeviceHealth(deviceIp);
+  const { data: health, isLoading: healthLoading, error: healthError } = useSWDeviceHealth(deviceId);
   const { data: logs, isLoading: logsLoading, refetch: refetchLogs } = useSWDeviceLogs(
-    deviceIp,
+    deviceId,
     startTime,
     undefined,
     50
   );
   const { data: syslogs, isLoading: syslogsLoading, refetch: refetchSyslogs, isError: syslogsError } = useSWDeviceSyslogs(
-    deviceIp,
+    deviceId,
     startTime,
     undefined,
     50
@@ -82,7 +82,7 @@ export default function EventLogViewer({ deviceIp, deviceName }: EventLogViewerP
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 text-center">
             <p className="text-yellow-700 font-medium">Not monitored in SolarWinds</p>
             <p className="text-yellow-600 text-sm mt-1">
-              {deviceName} ({deviceIp}) was not found in SolarWinds
+              Monitoring data is unavailable for {deviceName}
             </p>
           </div>
         </div>

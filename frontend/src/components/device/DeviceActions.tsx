@@ -1,88 +1,29 @@
-import { useState, useEffect, useRef } from 'react';
-import { Download, Terminal, Loader2, AlertTriangle, Zap } from 'lucide-react';
-import { useRunPlaybook, useBackupConfig, useJob } from '../../api/client';
+import { isAxiosError } from 'axios';
+import { Download, Terminal, Loader2, Zap } from 'lucide-react';
+import { useRunPlaybook, useBackupConfig } from '../../api/client';
 import { useCommandStore } from '../../store/commandStore';
 import type { DeviceNode } from '../../types';
 
 interface DeviceActionsProps {
   device: DeviceNode;
+  canBackup: boolean;
 }
 
-export default function DeviceActions({ device }: DeviceActionsProps) {
+export default function DeviceActions({ device, canBackup }: DeviceActionsProps) {
   const runPlaybook = useRunPlaybook();
   const backupConfig = useBackupConfig();
-  const [activeJob, setActiveJob] = useState<string | null>(null);
-  const [activeCommandId, setActiveCommandId] = useState<string | null>(null);
-  const prevJobStatus = useRef<string | null>(null);
-
-  const { data: jobData } = useJob(activeJob || '');
+  const busy = runPlaybook.isPending || backupConfig.isPending;
   const { addCommand, updateCommand } = useCommandStore();
 
-  // Update command store when job status changes
-  useEffect(() => {
-    if (jobData && activeCommandId && jobData.status !== prevJobStatus.current) {
-      prevJobStatus.current = jobData.status;
-      updateCommand(activeCommandId, {
-        status: jobData.status,
-        output: jobData.output,
-        error: jobData.error,
-      });
-
-      // Clear active job when complete
-      if (jobData.status === 'success' || jobData.status === 'failed') {
-        setTimeout(() => {
-          setActiveJob(null);
-          setActiveCommandId(null);
-          prevJobStatus.current = null;
-        }, 1000);
-      }
-    }
-  }, [jobData, activeCommandId, updateCommand]);
-
-  const handleRunPlaybook = async (playbookName: string) => {
-    // Add command to store immediately
-    const cmdId = addCommand({
-      deviceId: device.id,
-      deviceName: device.name,
-      playbook: playbookName,
-      status: 'pending',
-    });
-    setActiveCommandId(cmdId);
-
+  const run = async (playbook: string) => {
+    const cmdId = addCommand({ deviceId: device.id, deviceName: device.name, playbook, status: 'running' });
     try {
-      const result = await runPlaybook.mutateAsync({
-        deviceId: device.id,
-        playbook: playbookName,
-      });
-      setActiveJob(result.id);
+      const result = playbook === 'backup_config' ? await backupConfig.mutateAsync(device.id)
+        : await runPlaybook.mutateAsync({ deviceId: device.id, playbook });
+      updateCommand(cmdId, { status: result.status, output: result.output, error: result.error });
     } catch (error) {
-      console.error('Failed to run playbook:', error);
-      updateCommand(cmdId, {
-        status: 'failed',
-        error: error instanceof Error ? error.message : 'Failed to start playbook',
-      });
-    }
-  };
-
-  const handleBackup = async () => {
-    // Add command to store immediately
-    const cmdId = addCommand({
-      deviceId: device.id,
-      deviceName: device.name,
-      playbook: 'backup_config',
-      status: 'pending',
-    });
-    setActiveCommandId(cmdId);
-
-    try {
-      const result = await backupConfig.mutateAsync(device.id);
-      setActiveJob(result.id);
-    } catch (error) {
-      console.error('Failed to trigger backup:', error);
-      updateCommand(cmdId, {
-        status: 'failed',
-        error: error instanceof Error ? error.message : 'Failed to start backup',
-      });
+      const message = isAxiosError<{ error?: string }>(error) ? error.response?.data?.error : null;
+      updateCommand(cmdId, { status: 'failed', error: message || 'Could not run the command' });
     }
   };
 
@@ -95,20 +36,11 @@ export default function DeviceActions({ device }: DeviceActionsProps) {
         </div>
         <div>
           <h3 className="font-semibold text-slate-800">Automation Actions</h3>
-          <p className="text-xs text-slate-500">Execute read-only commands via Ansible</p>
+          <p className="text-xs text-slate-500">Read-only troubleshooting via Netmiko</p>
         </div>
       </div>
 
       <div className="p-6 space-y-4">
-        {/* Safety Warning */}
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-blue-600 mt-0.5 flex-shrink-0" />
-          <div className="text-sm text-blue-700">
-            <strong>PoC Mode:</strong> Only read-only commands are available.
-            No configuration changes will be made to devices.
-          </div>
-        </div>
-
         {/* Action Buttons */}
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {/* Quick Actions */}
@@ -116,53 +48,53 @@ export default function DeviceActions({ device }: DeviceActionsProps) {
             icon={<Terminal className="w-4 h-4" />}
             label="Show Version"
             description="Device info"
-            onClick={() => handleRunPlaybook('show_version')}
-            disabled={runPlaybook.isPending}
+            onClick={() => run('show_version')}
+            disabled={busy}
           />
           <ActionButton
             icon={<Terminal className="w-4 h-4" />}
             label="Show Interfaces"
             description="Interface status"
-            onClick={() => handleRunPlaybook('show_interfaces')}
-            disabled={runPlaybook.isPending}
+            onClick={() => run('show_interfaces')}
+            disabled={busy}
           />
           <ActionButton
             icon={<Terminal className="w-4 h-4" />}
             label="Show VLANs"
             description="VLAN config"
-            onClick={() => handleRunPlaybook('show_vlan')}
-            disabled={runPlaybook.isPending}
+            onClick={() => run('show_vlan')}
+            disabled={busy}
           />
           <ActionButton
             icon={<Terminal className="w-4 h-4" />}
             label="Show Running"
-            description="Full config"
-            onClick={() => handleRunPlaybook('show_running')}
-            disabled={runPlaybook.isPending}
+            description="Redacted configuration summary"
+            onClick={() => run('show_running')}
+            disabled={busy}
           />
           <ActionButton
             icon={<Zap className="w-4 h-4" />}
             label="Show PoE"
             description="Power inline"
-            onClick={() => handleRunPlaybook('show_power_inline')}
-            disabled={runPlaybook.isPending}
+            onClick={() => run('show_power_inline')}
+            disabled={busy}
           />
-          <ActionButton
+          {canBackup && <ActionButton
             icon={<Download className="w-4 h-4" />}
             label="Backup to Gitea"
             description="Save config"
-            onClick={handleBackup}
-            disabled={backupConfig.isPending}
+            onClick={() => run('backup_config')}
+            disabled={busy}
             variant="secondary"
-          />
+          />}
         </div>
 
         {/* Running Indicator */}
-        {activeJob && jobData && (jobData.status === 'pending' || jobData.status === 'running') && (
+        {busy && (
           <div className="flex items-center gap-2 text-sm text-blue-600 bg-blue-50 rounded-lg p-3">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>
-              Running {jobData.playbook.replace(/_/g, ' ')}...
+              Running command…
             </span>
           </div>
         )}

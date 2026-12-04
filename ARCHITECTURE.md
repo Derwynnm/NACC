@@ -1,437 +1,74 @@
-# Network Automation Control Center
-
-## Project Overview
-
-A web application for managing network infrastructure across multiple sites with Cisco Catalyst 9300/9200 switches. Provides device visibility, SolarWinds monitoring, and Ansible-based automation from a single dashboard.
-
-### Key Features
-- **Device Visibility**: Two-panel layout with hierarchical site/device navigation
-- **SolarWinds Monitoring**: Device health, events, alerts, and syslog from SolarWinds
-- **Automation**: Trigger read-only network tasks via Ansible (show commands, config backup)
-
----
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    React Frontend (:5173)                    │
-│  ┌──────────────┐  ┌─────────────────────────────────────┐  │
-│  │  Left Panel  │  │          Right Panel                │  │
-│  │  Site Tree   │  │  Device Info + SolarWinds Events +  │  │
-│  │  - Sites     │  │  Syslog + Automation Buttons        │  │
-│  │  - Devices   │  │                                     │  │
-│  │  - Status    │  │                                     │  │
-│  └──────────────┘  └─────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                 Express Backend (:3001)                      │
-│  /api/netbox/*  /api/solarwinds/*  /api/automation/*         │
-└─────────────────────────────────────────────────────────────┘
-          │                │                │
-          ▼                ▼                ▼
-    ┌──────────┐    ┌────────────┐    ┌──────────┐
-    │  NetBox  │    │ SolarWinds │    │ Ansible  │
-    │ (NETBOX_ │    │ (SOLAR     │    │  (native)   │
-    │  URL)    │    │  WINDS_URL)│    └────┬─────┘
-    └──────────┘    └────────────┘         │
-                                           ▼
-                                    ┌────────────┐
-                                    │  Switches  │
-                                    │ (SSH)      │
-                                    └────────────┘
-```
-
----
-
-## Technology Stack
-
-| Component | Technology | Purpose |
-|-----------|------------|---------|
-| Frontend | React 18 + TypeScript | UI framework |
-| Bundler | Vite | Fast development server |
-| Styling | Tailwind CSS | Utility-first CSS |
-| State | React Query + Zustand | Server/UI state |
-| Backend | Express + TypeScript | API proxy server |
-| Automation | Ansible (native) | Network automation |
-| Version Control | Gitea | Config storage |
-
----
-
-## Infrastructure Endpoints
-
-All service URLs are configured via environment variables in `.env`. See `.env.example` for the full template.
-
-| Service | Env Variable | Purpose |
-|---------|-------------|---------|
-| NetBox | `NETBOX_URL` | Network inventory (source of truth) |
-| SolarWinds | `SOLARWINDS_URL` | SWIS REST API - device monitoring |
-| Gitea | `GITEA_URL` | Configuration version control |
-| Backend API | `API_PORT` (default 3001) | Application API server |
-| Frontend | Vite dev server (default 5173) | Web application |
-
----
-
-## Environment Variables
-
-Copy `.env.example` to `.env` and fill in your values. Key sections:
-
-- **Application branding**: `APP_NAME`, `APP_SHORT_NAME`, `APP_DESCRIPTION`
-- **CORS**: `CORS_ORIGINS` (comma-separated allowed origins)
-- **NetBox**: `NETBOX_URL`, `NETBOX_TOKEN`
-- **SolarWinds**: `SOLARWINDS_URL`, `SOLARWINDS_USERNAME`, `SOLARWINDS_PASSWORD`
-- **Gitea**: `GITEA_URL`, `GITEA_TOKEN`
-- **Auth**: `ADMIN_PASSWORD`
-- **Ansible**: `ANSIBLE_PLAYBOOK_PATH`, `ANSIBLE_INVENTORY_PATH`
-- **Network devices**: `NETWORK_USERNAME`, `NETWORK_PASSWORD`
-
----
-
-## Project Structure
-
-```
-project-root/
-├── .env                          # Environment variables (not committed)
-├── .env.example                  # Template for .env
-├── CLAUDE.md                     # This file
-├── package.json                  # Root workspace config
-│
-├── backend/                      # Express API Server
-│   ├── package.json
-│   ├── tsconfig.json
-│   └── src/
-│       ├── index.ts              # Server entry point
-│       ├── config/
-│       │   └── env.ts            # Environment config (centralized)
-│       ├── middleware/
-│       │   └── auth.ts           # Session-based authentication
-│       ├── routes/
-│       │   ├── index.ts          # Route aggregator + dashboard
-│       │   ├── netbox.ts         # NetBox proxy routes
-│       │   ├── solarwinds.ts     # SolarWinds proxy routes
-│       │   └── automation.ts     # Ansible automation routes
-│       ├── services/
-│       │   ├── solarwinds.service.ts  # SWIS REST API client
-│       │   ├── netbox.service.ts      # NetBox REST API client
-│       │   ├── ansible.service.ts     # Ansible execution (native)
-│       │   └── statusMonitor.service.ts # Real-time device polling
-│       └── types/
-│           └── index.ts          # TypeScript types
-│
-├── frontend/                     # React Application
-│   ├── package.json
-│   ├── vite.config.ts            # Vite config (injects APP_NAME from .env)
-│   ├── tailwind.config.js
-│   ├── index.html
-│   └── src/
-│       ├── main.tsx              # Entry point
-│       ├── App.tsx               # Root component (auth check + layout)
-│       ├── env.d.ts              # Type declarations for build-time globals
-│       ├── api/
-│       │   └── client.ts         # Axios client + React Query hooks
-│       ├── components/
-│       │   ├── auth/
-│       │   │   └── LoginPage.tsx
-│       │   ├── dashboard/
-│       │   │   ├── DashboardOverview.tsx
-│       │   │   └── JobHistory.tsx
-│       │   ├── navigation/
-│       │   │   ├── SiteTree.tsx
-│       │   │   └── StatusIndicator.tsx
-│       │   ├── device/
-│       │   │   ├── DeviceDetails.tsx
-│       │   │   ├── DeviceActions.tsx
-│       │   │   └── CommandOutput.tsx
-│       │   └── analytics/
-│       │       ├── EventLogViewer.tsx
-│       │       └── LogEntryRow.tsx
-│       ├── hooks/
-│       │   └── useSocket.ts
-│       ├── store/
-│       │   ├── authStore.ts
-│       │   └── uiStore.ts
-│       └── types/
-│           └── index.ts
-│
-├── ansible/                      # Ansible playbooks
-│   ├── ansible.cfg
-│   ├── inventory/
-│   │   └── netbox.yml
-│   ├── group_vars/
-│   │   └── all.yml
-│   └── playbooks/
-│       ├── show_running.yml
-│       ├── show_version.yml
-│       ├── show_interfaces.yml
-│       ├── show_vlan.yml
-│       ├── show_power_inline.yml
-│       └── backup_config.yml
-│
-├── scripts/
-│   └── setup-linux.sh            # Linux development environment setup
-│
-└── docker-compose.yml            # Docker setup for frontend
-```
-
----
-
-## API Routes
-
-### Backend API Endpoints
-
-#### NetBox Proxy
-```
-GET  /api/netbox/sites              # List all sites
-GET  /api/netbox/sites/:facilityId  # Get site by facility ID
-GET  /api/netbox/devices            # List all devices
-GET  /api/netbox/devices/:id        # Get device details
-```
-
-#### SolarWinds Proxy
-```
-GET  /api/solarwinds/devices/:ip/health          # Device health by IP
-GET  /api/solarwinds/devices/:ip/events           # Device events (time-filtered)
-GET  /api/solarwinds/devices/:ip/alerts           # Active alerts
-GET  /api/solarwinds/devices/:ip/alerts/history   # Alert history (time-filtered)
-GET  /api/solarwinds/devices/:ip/logs             # Unified logs (events + alerts + syslog)
-GET  /api/solarwinds/devices/:ip/syslogs          # Syslog messages (Warning+ severity)
-GET  /api/solarwinds/health/bulk                  # All device health (cached 15s)
-GET  /api/solarwinds/events/recent                # Recent events across inventory
-GET  /api/solarwinds/syslogs/recent               # Recent syslog (Warning+) across inventory
-```
-
-#### Automation
-```
-POST /api/automation/run            # Trigger Ansible playbook
-GET  /api/automation/jobs           # List all jobs
-GET  /api/automation/jobs/:id       # Get job status
-POST /api/automation/backup/:id     # Trigger config backup
-GET  /api/automation/playbooks      # List available playbooks
-```
-
----
-
-## SolarWinds Monitoring
-
-### SWIS REST API
-- **Base URL**: Set via `SOLARWINDS_URL` in `.env`
-- **Auth**: Basic Auth with domain credentials (set via `SOLARWINDS_USERNAME`)
-- **Query Language**: SWQL (SolarWinds Query Language)
-- **Query Endpoint**: `GET /SolarWinds/InformationService/v3/Json/Query?query=SWQL`
-
-### Data Sources
-| Entity | Purpose |
-|--------|---------|
-| `Orion.Nodes` | Device status, CPU, memory, response time, packet loss |
-| `Orion.Events` | Device events (state changes, threshold violations) |
-| `Orion.AlertActive` | Currently active alerts |
-| `Orion.AlertHistory` | Historical alert records |
-| `Orion.AlertObjects` | Alert-to-device mapping |
-| `Orion.OLM.LogEntry` | Syslog messages (discovered automatically via metadata) |
-
-### Key Implementation Notes
-- NetBox devices are matched to SolarWinds nodes by **IP address**
-- Syslog entity is auto-discovered (searches `Metadata.Entity` for syslog/OLM entities)
-- Syslog columns are auto-discovered (queries `Metadata.Property` for the entity)
-- The `Level` column in `Orion.OLM.LogEntry` stores **string** values ('Error', 'Warning', etc.)
-- Severity filter uses `IN ('Emergency', 'Alert', 'Critical', 'Error', 'Warning')` for string-based levels
-
-### SolarWinds Status Codes
-| Code | Status | Color |
-|------|--------|-------|
-| 1 | Up | Green |
-| 2 | Down | Red |
-| 3 | Warning | Yellow |
-| 9 | Unmanaged | Gray |
-
----
-
-## Site Hierarchy
-
-Sites are organized by **Facility ID** (3-letter codes from NetBox). Example:
-
-```
-Site Name (FACILITY_CODE)
-├── FACILITY-9300-CORE
-├── FACILITY-9200-SW1
-└── FACILITY-9200-SW2
-```
-
-### Status Indicators
-| Status | Icon | Condition |
-|--------|------|-----------|
-| Healthy | Green circle | Health >= 80, no issues |
-| Warning | Yellow triangle | Health 50-79 or minor issues |
-| Critical | Red circle | Health < 50 or critical issues |
-| Unknown | Gray circle | No health data or offline |
-
----
-
-## Automation Workflows
-
-### Ansible Automation (Native Linux)
-
-**Trigger**: POST request from web app to `/api/automation/run`
-**Input**:
-```json
-{
-  "deviceId": "123",
-  "playbook": "show_version"
-}
-```
-
-**Flow**:
-1. Backend receives request
-2. Executes Ansible playbook directly via `bash -c "ansible-playbook ..."`
-3. Dynamic inventory: passes device IP directly (`-i '10.1.2.3,'`)
-4. Returns output directly to web app
-
-### Available Playbooks (Read-Only)
-
-| Playbook | Command | Purpose |
-|----------|---------|---------|
-| `show_running.yml` | `show running-config` | View current config |
-| `show_version.yml` | `show version` | Device info |
-| `show_interfaces.yml` | `show ip interface brief` | Interface status |
-| `show_vlan.yml` | `show vlan brief` | VLAN information |
-| `show_power_inline.yml` | `show power inline` | PoE power status |
-| `backup_config.yml` | Backup to Gitea | Save config to Git |
-
----
-
-## UI Components
-
-### Left Panel: Site Navigation
-- Collapsible tree view
-- Sites grouped by facility ID
-- Device count per site
-- Real-time status indicator (colored dot from SolarWinds health)
-- Search/filter functionality
-
-### Right Panel: Device Details
-When a device is selected:
-
-1. **Device Info Card**
-   - Hostname, IP, Model
-   - Serial number, Software version
-   - Location (site/rack)
-
-2. **SolarWinds Event Log Viewer**
-   - Health summary bar (status, CPU%, memory%, response time, packet loss)
-   - Time range selector (1h, 6h, 24h, 3d, 7d)
-   - Two-column layout: Events & Alerts | Syslog Messages
-   - "Not monitored" state for devices not in SolarWinds
-
-3. **Automation Actions**
-   - Show Version / Interfaces / VLANs / Running Config / PoE (buttons)
-   - Backup to Gitea (button)
-   - Job status indicator with expandable output
-
-### Dashboard
-- Network overview stats (total sites, devices, health breakdown)
-- Recent events across all inventory devices
-- Recent syslog messages (Warning+ severity)
-- Job history with expandable output
-
----
-
-## Development Commands
-
-```bash
-# Install dependencies
-npm install
-
-# Start backend (from root)
-npm run backend:dev
-
-# Start frontend (from root)
-npm run frontend:dev
-
-# Start both concurrently
-npm run dev
-
-# Build for production
-npm run build
-```
-
----
-
-## Security Notes
-
-### Read-Only Constraints
-- All Ansible playbooks use `show` commands only
-- No `cisco.ios.ios_config` module usage
-- No configuration changes to network devices
-- Backup to Gitea is safe (writes to Git, not devices)
-
-### Credential Handling
-- All credentials stored in `.env` (never in code)
-- Backend proxies API calls (credentials never sent to browser)
-- SolarWinds Basic Auth credentials stored server-side only
-- `.env.example` provides a safe template with placeholder values
-
-### Future Write Operations
-When implementing write operations, add visual warnings:
-```
-[!] WARNING: This action will modify device configuration
-```
-
----
-
-## Testing
-
-### API Connectivity Test
-```bash
-# Test NetBox
-curl http://localhost:3001/api/netbox/sites
-
-# Test SolarWinds
-curl http://localhost:3001/api/solarwinds/devices/<device-ip>/health
-
-# Test automation endpoint
-curl -X POST http://localhost:3001/api/automation/run \
-  -H "Content-Type: application/json" \
-  -d '{"deviceId":"123","playbook":"show_version"}'
-```
-
-### End-to-End Test Flow
-1. Load web app at http://localhost:5173
-2. Verify site tree loads with site names
-3. Click a device - verify details panel loads
-4. Check SolarWinds monitoring section shows health/events/syslog
-5. Click "Show Version" - verify output appears
-6. Click "Backup Config" - verify file in Gitea
-
----
-
-## Troubleshooting
-
-### SolarWinds Connection Errors
-- Check `SOLARWINDS_USERNAME` / `SOLARWINDS_PASSWORD` in `.env`
-- Verify SolarWinds is reachable: `curl -k $SOLARWINDS_URL`
-- Uses Basic Auth (no token refresh needed)
-- Domain prefix may be required (e.g., `DOMAIN\username`)
-
-### NetBox Connection Issues
-- Verify `NETBOX_URL` and `NETBOX_TOKEN` in `.env`
-- Test: `curl $NETBOX_URL/api/dcim/sites/ -H "Authorization: Token $NETBOX_TOKEN"`
-
-### Automation Not Working
-- Run the setup script: `./scripts/setup-linux.sh`
-- Check Ansible is installed: `ansible --version`
-- Verify `ANSIBLE_PLAYBOOK_PATH` in `.env` points to the correct directory
-- Ensure network device credentials are correct in `.env`
-
-### Syslog Not Showing
-- The syslog entity is auto-discovered. Check backend logs for "Syslog entity found: ..."
-- If no entity is found, your SolarWinds instance may not have the Orion Log Manager module
-- The `Level` column uses string values — check logs for "Syslog severity type: string"
-
----
-
-## References
-
-- [SolarWinds SWIS REST API](https://github.com/solarwinds/OrionSDK/wiki/About-SWIS)
-- [Ansible Network Modules](https://docs.ansible.com/ansible/latest/network/index.html)
+# NACC 2.0 architecture
+
+## Runtime and ownership
+
+| Layer | Responsibility |
+| --- | --- |
+| React, TypeScript, Vite | Network overview, inventory tree, optional SolarWinds events, and authorized troubleshooting and backup workflows |
+| Express and Socket.IO | Same-origin session handling, provider adapters, API projections, job tracking, and authenticated status events |
+| Catalyst Center | Primary network health, Assurance device metrics and issues, and physical topology |
+| NetBox | Read-only source for sites and device inventory, primary management addresses, and IPAM assignment metadata |
+| SolarWinds | Optional SWIS health fallback for inventory devices without a Catalyst record or during a Catalyst device-telemetry outage, and optional event, alert, and syslog history |
+| Python and Netmiko | Fixed read-only `show` commands against approved Cisco devices from NetBox |
+| Gitea | Optional account authentication and administrator-triggered backup storage in a private repository |
+
+Device health joins Catalyst and SolarWinds with NetBox on the server using management addresses. Active is a NetBox lifecycle state. Devices without telemetry remain unknown unless the inventory state is offline or failed. The existing dashboard keeps its NetBox site and switch counts even when a telemetry provider is unavailable. A failed inventory read sets `inventoryAvailable: false`. Provider cards distinguish disabled, unavailable, and valid empty results.
+
+Full running configurations go only to Gitea on backup jobs. The browser-visible running configuration command returns a summary of recognized structural and interface lines. Job output and monitoring responses omit device address fields. Display text is scrubbed for IP literals, URLs, and configured secrets. The IPAM response presents assignment ID, family, prefix length, and status. It omits the address itself.
+
+## Integration modules
+
+- **Catalyst** uses `POST /dna/system/api/v1/auth/token` for the login exchange and keeps the token server-side. A single token acquisition serves concurrent readers, and hourly token deployments get a 45-minute reuse window with one refresh on a 401. It reads `/dna/intent/api/v1/network-health`, `/dna/data/api/v1/networkDevices`, `/dna/data/api/v1/assuranceIssues`, and `/dna/intent/api/v1/topology/physical-topology`. The implementation targets the Catalyst Center 2.3.7.9 API surface. Device scores use a 0–10 scale and overall network health uses 0–100. A 0 device score without an explicit unreachable state is treated as unknown. Issues cover the last 24 hours and are ordered by most recent occurrence. See [Cisco network health](https://developer.cisco.com/docs/catalyst-center/2-3-7-4/get-overall-network-health/), [Cisco Assurance device schema](https://github.com/cisco-en-programmability/catalyst-center-api-specs/blob/main/Assurance/CE_Cat_Center_Org-AssuranceNetworkDevices-2.0.1-resolved.yaml), and [Cisco Assurance issue schema](https://github.com/cisco-en-programmability/catalyst-center-api-specs/blob/main/Assurance/CE_Cat_Center_Org-IssuesList-1.0.0-resolved.yaml).
+- **NetBox** reads sites and devices via the DCIM API and resolves a device’s IPAM record by its preferred primary assignment ID. It follows same-origin, same-collection `next` links, rejects loops, and distinguishes missing records from upstream errors. Device identity and address are re-read before automation.
+- **SolarWinds** uses SWIS REST with bounded reads and TLS verification. Bulk health uses stable NodeID pagination. Recent events and syslog are scoped to NetBox management addresses. Syslog discovery caches the selected entity and handles common Orion and OLM column variants. Unified logs can include available streams when an optional stream fails. The service rejects a response when all primary streams fail.
+- **Shared HTTP and cache** limits Axios response bodies to 8 MiB, sets a four-second request timeout, and disables redirects. Reads retry up to twice on transient connection errors and select HTTP failures, using jitter and a capped `Retry-After`. No Gitea backup write is automatically retried. Integration pagination has a 24-second budget and a 200-page cap. NetBox lists and Catalyst datasets cache for 30 seconds. SolarWinds queries cache for 15 seconds and discovery for five minutes. Cache entries are bounded, process-local, and shared across concurrent identical requests. A failed request does not populate the cache.
+- **Python** uses a fixed script allowlist, `execFile` argv, an isolated Python interpreter, a limited environment, a 120-second timeout, and bounded output. It takes a validated IP resolved from active Cisco NetBox inventory. Host keys must match the configured known-hosts file. Four jobs may execute at once, with a single active job per device. The Gitea Contents API uses the current SHA on updates, so a concurrent change fails safely. Node records generic job failures without raw stderr.
+
+## API contracts
+
+Responses use `{ success: true, data }` unless noted. Error responses contain `success: false`, `error`, stable `code`, and `requestId`. Provider errors use 502, provider timeouts use 504, disabled integrations use 503, unknown inventory or job IDs use 404, and invalid filters use 400. The reverse proxy should forward the same-origin session cookie for REST and Socket.IO upgrades.
+
+| Method and path under `/api` | Access and response |
+| --- | --- |
+| GET `/health` | Public liveness. Returns `success` and advertises the demo sign-in only when it is enabled |
+| POST `/auth/login`, POST `/auth/logout`, GET `/auth/me` | Login accepts `username` and `password` and sets an HttpOnly cookie. Login and session introspection give `username`, `role`, and `expiresAt`. Logout revokes the session. No token appears in the JSON |
+| POST `/auth/demo` | Optional mock-only viewer sign-in |
+| GET `/status` | Authenticated readiness summary. Each service is `healthy`, `unhealthy`, or `disabled` |
+| GET `/dashboard` | Inventory counts and status distribution, Catalyst `health`, `metrics`, and `issues`, and optional SolarWinds status. Unavailable Catalyst sections are null |
+| GET `/catalyst/health` | `score`, `observedAt`, monitored/healthy/unhealthy counts and timestamped trend |
+| GET `/catalyst/devices` | Catalyst device IDs, labels, health scores and states, CPU and memory percentages, and sample timestamps where available |
+| GET `/catalyst/issues` | Issue ID, title, priority, severity, site, last occurrence time, and related device ID where available |
+| GET `/catalyst/topology` | Normalized `nodes: {id,label,type}[]` and `links: {id,source,target}[]`. IDs refer to the graph response. Links with missing endpoints are omitted |
+| GET `/netbox/sites`, `/netbox/sites/:facilityId`, `/netbox/sites/:facilityId/devices`, `/netbox/devices[?facility=…]`, `/netbox/devices/:id` | Site/device projections keyed by NetBox ID or facility code. Device rows include `healthSource` |
+| GET `/netbox/devices/:id/ipam` | Primary IPAM assignment metadata or null for an unassigned device |
+| GET `/solarwinds/health/bulk`, `/solarwinds/events/recent`, `/solarwinds/syslogs/recent`, `/solarwinds/sites/:facilityId/events` | Optional SWIS routes; bulk health is keyed by NetBox device ID |
+| GET `/solarwinds/devices/:device/{health,events,alerts,alerts/history,syslogs,logs}` | Optional monitoring, accepting a NetBox ID or a legacy address present in managed inventory. Time filters accept UTC ISO timestamps. The limit is 1–200 |
+| GET `/solarwinds/syslog/discover`, `/automation/ansible/test` | Administrator diagnostics. Ansible status only checks CLI availability |
+| POST `/automation/run`, POST `/automation/backup/:deviceId`, POST `/automation/execute` | Operator role for `show` jobs and admin role for backups. Run and execute accept `deviceId` and `playbook`. Execute retains legacy address lookup through NetBox. Caller-supplied command arguments are ignored. Run and backup wait for completion and return a tracked job with an explicit status |
+| GET `/automation/jobs`, `/automation/jobs/:id`, `/automation/playbooks` | Jobs visible to their owner and admins. The command list is filtered by role |
+| Socket.IO `/socket.io` | Cookie and origin checked at connection. Sessions are rechecked before event delivery and revoked sockets are swept every five seconds. Events use NetBox IDs and status values |
+
+## Upgrade notes
+
+Browser users sign in again after upgrade. API clients use the cookie issued by `/auth/login` and send it with authenticated requests. Integration readiness moved to authenticated `/status`. Use NetBox IDs in client requests and read `healthSource` for provider attribution. The login allowlists and the known-hosts file are required when enabling Gitea users and live SSH respectively. The running configuration summary replaces the full configuration in browser output. The full file is available in the private Gitea backup repository.
+
+## Security and extension points
+
+Explicit allowlists assign Gitea users viewer, operator, or administrator access. Viewer permits monitoring, operator adds read-only device commands, and administrator adds Gitea backup and access to all jobs. Login attempts are bounded per account and source. The browser uses a fixed eight-hour HttpOnly, SameSite Strict cookie, with Secure on HTTPS and in production. Write requests and WebSocket connections enforce the origin allowlist. Route errors omit provider response bodies, request credentials, and infrastructure URLs.
+
+Sessions, caches, and job history are process-local. Use a single instance for this build. Multiple replicas would need shared sessions and throttling, a durable job store, a per-device distributed lock, and a shared event transport. Design a future topology view against the graph contract and correlate site or device IDs when staging establishes their cross-provider mapping. Configuration writes would need a separately reviewed service with scoped permissions, diff and dry-run, change approval, audit retention, and rollback. The current web application has no configuration push endpoint. The existing local Ansible playbooks remain available through the CLI.
+
+## Verification
+
+`npm test` exercises local HTTP fixtures and mock application routes, including pagination, retries, cache behavior, auth, WebSocket revocation, job access, and Gitea create/update logic with mocked Netmiko. `npm run build` builds the frontend and backend. Mock mode uses no real provider connection, SSH session, or Gitea write.
+
+## Staging validation
+
+| Service | Check before rollout |
+| --- | --- |
+| Catalyst Center | Confirm API version and Assurance entitlements. Compare site coverage, score scale, CPU and memory fields, issue ordering, topology nodes and links, and token renewal against the staging appliance. Verify multi-page responses and certificate trust |
+| NetBox | Use a read-only staging account to confirm inventory counts across role/site pages, facility code handling, primary address and IPAM reference, token scheme, and address consistency across providers |
+| SolarWinds | Validate SWIS pagination, event and syslog column variants, time-zone behavior, inventory scoping, and fallback during Catalyst outage |
+| Authentication and sockets | Verify Gitea login with nominated test accounts and each role, certificate trust, secure cookies and origin enforcement across the reverse proxy, and a status event followed by logout/disconnect |
+| Netmiko and Gitea | Verify host keys and read-only AAA authorization against designated staging devices. Confirm each fixed command and summary output. Use a disposable private Gitea repository to test backup create, update, concurrent-write conflict, and permission failure |
+| Capacity | Measure pagination and job duration with staging-sized datasets. Decide on shared session/job storage before running more than one API replica |

@@ -5,9 +5,11 @@ import os
 import sys
 import requests
 import base64
+from urllib.parse import quote
 
 env_path = Path(__file__).resolve().parents[2] / ".env"
-load_dotenv(env_path)
+if os.getenv('NACC_MANAGED_CHILD') != 'true':
+    load_dotenv(env_path)
 
 username = os.getenv('NETWORK_USERNAME')
 password = os.getenv('NETWORK_PASSWORD')
@@ -16,7 +18,7 @@ netbox_url = os.getenv('NETBOX_URL', '').rstrip('/')
 netbox_token = os.getenv('NETBOX_TOKEN', '')
 gitea_url = os.getenv('GITEA_URL', '').rstrip('/')
 gitea_token = os.getenv('GITEA_TOKEN', '')
-gitea_repo = os.getenv('GITEA_BACKUP_REPO', 'RISD/network-configs-backup')
+gitea_repo = os.getenv('GITEA_BACKUP_REPO', '')
 
 host_ip = sys.argv[1]
 
@@ -35,6 +37,8 @@ else:
         f'{netbox_url}/api/ipam/ip-addresses/',
         headers=nb_headers,
         params={'q': host_ip},
+        timeout=(4, 10),
+        allow_redirects=False,
     )
     resp.raise_for_status()
     results = resp.json().get('results', [])
@@ -47,6 +51,8 @@ else:
             dev_resp = requests.get(
                 f'{netbox_url}/api/dcim/devices/{device_id}/',
                 headers=nb_headers,
+                timeout=(4, 10),
+                allow_redirects=False,
             )
             dev_resp.raise_for_status()
             site = dev_resp.json().get('site') or {}
@@ -64,6 +70,13 @@ device = {
     'username': username,
     'password': password,
     'secret': secret,
+    'conn_timeout': 10,
+    'auth_timeout': 10,
+    'banner_timeout': 10,
+    'ssh_strict': True,
+    'system_host_keys': not bool(os.getenv('NETWORK_SSH_KNOWN_HOSTS')),
+    'alt_host_keys': bool(os.getenv('NETWORK_SSH_KNOWN_HOSTS')),
+    'alt_key_file': os.getenv('NETWORK_SSH_KNOWN_HOSTS', ''),
 }
 
 with ConnectHandler(**device) as conn:
@@ -72,25 +85,27 @@ with ConnectHandler(**device) as conn:
 
 # --- Push config to Gitea via Contents API ---
 # File path inside repo: {facility_id}/{device_name}.cfg
-file_path = f'{facility_id}/{device_name}.cfg'
+if not gitea_url or not gitea_repo or not gitea_token:
+    sys.exit('Gitea backup is not configured')
+if any(part.strip() in {'', '.', '..'} or '/' in part or '\\' in part for part in (facility_id, device_name)):
+    sys.exit('Invalid backup destination')
+file_path = f'{quote(facility_id, safe="")}/{quote(device_name, safe="")}.cfg'
 api_url = f'{gitea_url}/api/v1/repos/{gitea_repo}/contents/{file_path}'
 headers = {
     'Authorization': f'token {gitea_token}',
     'Content-Type': 'application/json',
 }
 
-# Fetch existing file SHA (required by Gitea to update an existing file)
-get_resp = requests.get(api_url, headers=headers)
-print(f"[backup] GET {api_url} → {get_resp.status_code}", file=sys.stderr)
+# Update by SHA so simultaneous writers never silently overwrite a newer commit.
+get_resp = requests.get(api_url, headers=headers, timeout=(4, 10), allow_redirects=False)
 if get_resp.status_code == 200:
     sha = get_resp.json().get('sha')
-    print(f"[backup] File exists, sha={sha}", file=sys.stderr)
+    if not sha:
+        sys.exit('Gitea did not return a backup revision')
 elif get_resp.status_code == 404:
     sha = None
-    print(f"[backup] File does not exist, will create", file=sys.stderr)
 else:
-    print(f"[backup] GET failed {get_resp.status_code}: {get_resp.text}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit('Gitea could not read backup metadata')
 
 payload = {
     'message': f'Backup: {device_name} running-config',
@@ -99,13 +114,8 @@ payload = {
 if sha:
     payload['sha'] = sha
 
-if sha:
-    resp = requests.put(api_url, headers=headers, json=payload)
-else:
-    resp = requests.post(api_url, headers=headers, json=payload)
-if not resp.ok:
-    print(f"[backup] Gitea {'PUT' if sha else 'POST'} failed {resp.status_code}: {resp.text}", file=sys.stderr)
-    sys.exit(1)
-
-action = 'Updated' if sha else 'Created'
-print(f'{action} {gitea_repo}/{file_path}')
+write = requests.put if sha else requests.post
+resp = write(api_url, headers=headers, json=payload, timeout=(4, 20), allow_redirects=False)
+if not 200 <= resp.status_code < 300:
+    sys.exit('Gitea backup write failed')
+print('Gitea backup updated' if sha else 'Gitea backup created')

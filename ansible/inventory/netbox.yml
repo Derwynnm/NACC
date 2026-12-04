@@ -9,9 +9,9 @@ all:
         # Add your test/sandbox switches here
         # Example:
         # PDC-9300-CORE:
-        #   ansible_host: 10.1.1.1
+        #   ansible_host: 192.0.2.10
         # PDC-9200-SW1:
-        #   ansible_host: 10.1.1.2
+        #   ansible_host: 192.0.2.20
       vars:
         ansible_network_os: cisco.ios.ios
         ansible_connection: ansible.netcommon.network_cli

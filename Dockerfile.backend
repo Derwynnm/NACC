@@ -14,7 +14,8 @@ COPY backend/ ./
 # Build TypeScript
 RUN npm run build
 
-# Expose port
+# Bind to the container interface for published ports.
+ENV API_HOST=0.0.0.0
 EXPOSE 3001
 
 # Start server
